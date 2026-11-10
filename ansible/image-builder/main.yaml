@@ -1,0 +1,164 @@
+---
+# Builds a CAPI worker image once onto shared NFS storage (the "golden" template), then
+# publishes a host-local copy to every Proxmox node. Running VMs only ever use the local
+# copies; the caas operator finds them by tag (caas-k8s-v<version>).
+#
+#   PROXMOX_TOKEN=... ansible-playbook -i inventory main.yaml [-e kubernetes_version=1.35.3]
+#   ansible-playbook -i inventory main.yaml --tags publish   # re-publish an existing golden image
+
+- name: Build the golden image on shared storage
+  hosts: builder
+  become: true
+  tags: [build]
+  vars:
+    image_builder_dir: /opt/image-builder
+    proxmox_token: "{{ lookup('env', 'PROXMOX_TOKEN') }}"
+  tasks:
+    - name: Remove Proxmox enterprise repos
+      file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/apt/sources.list.d/pve-enterprise.sources
+        - /etc/apt/sources.list.d/ceph.sources
+
+    - name: Enable Proxmox community repo
+      copy:
+        dest: /etc/apt/sources.list.d/pve-community.list
+        content: |
+          deb http://download.proxmox.com/debian/pve trixie pve-no-subscription
+
+    - name: Install dependencies
+      apt:
+        name: [git, make, python3-pip, unzip, python3-full, ansible]
+        state: present
+        update_cache: true
+
+    - name: Install Packer
+      shell: |
+        PACKER_VERSION=$(curl -s https://api.releases.hashicorp.com/v1/releases/packer/latest | python3 -c "import sys,json; print(json.load(sys.stdin)['version'])")
+        curl -fsSL "https://releases.hashicorp.com/packer/${PACKER_VERSION}/packer_${PACKER_VERSION}_linux_amd64.zip" -o /tmp/packer.zip
+        unzip -o /tmp/packer.zip -d /usr/local/bin/
+        chmod +x /usr/local/bin/packer
+        rm /tmp/packer.zip
+      args:
+        creates: /usr/local/bin/packer
+
+    - name: Clone image-builder
+      git:
+        repo: https://github.com/kubernetes-sigs/image-builder.git
+        dest: "{{ image_builder_dir }}"
+        version: main
+        force: false
+
+    - name: Install image-builder dependencies
+      make:
+        chdir: "{{ image_builder_dir }}/images/capi"
+        target: deps-proxmox
+
+    - name: Download Ubuntu 24.04 ISO to Proxmox local storage
+      get_url:
+        url: "https://releases.ubuntu.com/noble/ubuntu-24.04.4-live-server-amd64.iso"
+        dest: "/var/lib/vz/template/iso/ubuntu-24.04.4-live-server-amd64.iso"
+        checksum: "sha256:e907d92eeec9df64163a7e454cbc8d7755e8ddc7ed42f99dbc80c40f1a138433"
+        mode: '0644'
+
+    - name: Write packer override vars
+      copy:
+        dest: /tmp/proxmox-override.json
+        content: |
+          {
+            "disk_format": "qcow2",
+            "iso_url": "",
+            "iso_checksum": "",
+            "iso_file": "local:iso/ubuntu-24.04.4-live-server-amd64.iso"
+          }
+
+    - name: Build Ubuntu 24.04 CAPI image onto {{ golden_storage }}
+      shell: |
+        export PROXMOX_URL="{{ proxmox_url }}"
+        export PROXMOX_USERNAME="{{ proxmox_username }}"
+        export PROXMOX_TOKEN="{{ proxmox_token }}"
+        export PROXMOX_NODE="{{ proxmox_node }}"
+        export PROXMOX_STORAGE_POOL="{{ golden_storage }}"
+        export PROXMOX_BRIDGE="vmbr0"
+        export PROXMOX_ISO_POOL="local"
+        export KUBERNETES_VERSION="{{ kubernetes_version }}"
+        export PACKER_FLAGS="-var-file=/tmp/proxmox-override.json"
+        make build-proxmox-ubuntu-2404
+      args:
+        chdir: "{{ image_builder_dir }}/images/capi"
+      register: build_result
+
+    - name: Print build output
+      debug:
+        msg: "{{ build_result.stdout_lines }}"
+
+- name: Publish a local copy of the golden image to every node
+  hosts: proxmox
+  become: true
+  serial: 1   # the golden template is migrated to each node in turn
+  tags: [build, publish]
+  vars:
+    image_name: "ubuntu-2404-kube-v{{ kubernetes_version }}"
+    local_tag: "caas-k8s-v{{ kubernetes_version }}"
+    golden_tag: "caas-golden-k8s-v{{ kubernetes_version }}"
+  tasks:
+    - name: Publish a local template from the golden image
+      shell: |
+        set -euo pipefail
+        res() { pvesh get /cluster/resources --type vm --output-format json; }
+        # Already published here?
+        if res | python3 -c "import json,sys; sys.exit(0 if any(r.get('template') and r['node']=='{{ proxmox_node }}' and '{{ local_tag }}' in (r.get('tags') or '').split(';') for r in json.load(sys.stdin)) else 1)"; then
+          echo "SKIP: {{ proxmox_node }} already has {{ local_tag }}"; exit 0
+        fi
+        # Golden = newest template named {{ image_name }} whose disk is on {{ golden_storage }}.
+        read -r gid owner < <(res | python3 -c "
+        import json,sys,subprocess
+        best=None
+        for r in json.load(sys.stdin):
+            if not r.get('template') or r.get('name')!='{{ image_name }}': continue
+            cfg=subprocess.run(['pvesh','get',f\"/nodes/{r['node']}/qemu/{r['vmid']}/config\",'--output-format','json'],capture_output=True,text=True).stdout
+            if '\"{{ golden_storage }}:' in cfg and (best is None or r['vmid']>best[0]): best=(r['vmid'],r['node'])
+        if not best: sys.exit('no golden template for {{ image_name }} on {{ golden_storage }}')
+        print(*best)")
+        qm set "$gid" --tags "{{ golden_tag }}" >/dev/null
+        if [ "$owner" != "{{ proxmox_node }}" ]; then
+          pvesh create "/nodes/$owner/qemu/$gid/migrate" --target "{{ proxmox_node }}" >/dev/null
+          for _ in $(seq 30); do [ -f "/etc/pve/nodes/{{ proxmox_node }}/qemu-server/$gid.conf" ] && break; sleep 1; done
+        fi
+        id=$(pvesh get /cluster/nextid)
+        qm clone "$gid" "$id" --full 1 --storage "{{ local_storage }}" --name "{{ image_name }}"
+        qm set "$id" --tags "{{ local_tag }}" --description "caas worker template, published from golden $gid" >/dev/null
+        qm template "$id"
+        echo "PUBLISHED: template $id on {{ proxmox_node }} (from golden $gid)"
+      args:
+        executable: /bin/bash
+      register: publish
+      changed_when: "'PUBLISHED' in publish.stdout"
+
+    - name: Report
+      debug:
+        msg: "{{ publish.stdout_lines | select('match', '^(SKIP|PUBLISHED)') | list }}"
+
+- name: Return the golden template to the build node
+  hosts: builder
+  become: true
+  tags: [build, publish]
+  tasks:
+    - name: Migrate golden template home
+      shell: |
+        set -euo pipefail
+        pvesh get /cluster/resources --type vm --output-format json | python3 -c "
+        import json,sys
+        for r in json.load(sys.stdin):
+            if r.get('template') and 'caas-golden-k8s-v{{ kubernetes_version }}' in (r.get('tags') or '').split(';'):
+                print(r['vmid'], r['node'])" | while read -r gid owner; do
+          if [ "$owner" != "{{ proxmox_node }}" ]; then
+            pvesh create "/nodes/$owner/qemu/$gid/migrate" --target "{{ proxmox_node }}" >/dev/null && echo "moved $gid to {{ proxmox_node }}"
+          fi
+        done
+      args:
+        executable: /bin/bash
+      register: home
+      changed_when: "'moved' in home.stdout"
