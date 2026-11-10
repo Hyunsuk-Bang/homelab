@@ -5,8 +5,10 @@ metadata:
   namespace: default
 spec:
   kubernetesVersion: v1.34.3
-  poolRef:
-    name: default
+  # Optional: pin the VLAN and/or node subnet (otherwise allocated).
+  # network:
+  #   vlan: 42
+  #   nodeSubnet: 10.100.12.0/24
   controlPlane:
     replicas: 3
   cni:

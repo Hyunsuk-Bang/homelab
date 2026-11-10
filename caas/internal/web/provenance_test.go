@@ -20,6 +20,7 @@ func cluster(name string, managedByUI bool) *caasv1alpha1.TenantCluster {
 	tc := &caasv1alpha1.TenantCluster{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "caas-system"},
 	}
+	tc.Spec.KubernetesVersion = "v1.34.3"
 	tc.Spec.Workers = []caasv1alpha1.WorkerPool{
 		{Name: "lab01", SourceNode: "lab01", TemplateID: 106, Replicas: 1, Cores: 4, MemoryMiB: 8192, DiskGiB: 60},
 	}
@@ -53,7 +54,7 @@ func testServer(t *testing.T, objs ...client.Object) *Server {
 	nodes := []NodeTemplate{
 		{Node: "lab01", TemplateID: 106}, {Node: "lab02", TemplateID: 107}, {Node: "lab03", TemplateID: 108},
 	}
-	s, err := NewServer(c, ":0", "caas-system", nodes, []string{"v1.34.3"})
+	s, err := NewServer(c, ":0", "caas-system", StaticTemplates{Nodes: nodes, Versions: []string{"v1.34.3"}})
 	if err != nil {
 		t.Fatal(err)
 	}

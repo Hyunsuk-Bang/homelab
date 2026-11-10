@@ -30,7 +30,8 @@ clusterctl init \
   --bootstrap kubeadm:v1.13.1 \
   --control-plane kamaji:v0.19.0 \
   --infrastructure proxmox:v0.8.1 \
-  --ipam in-cluster:v1.0.3
+  --ipam in-cluster:v1.0.3 \
+  --addon helm:v0.6.4    # CAAPH: installs Cilium into tenants (operator renders HelmChartProxy)
 
 echo "== 4/5 caas operator image =="
 # No registry: import the image into k3s containerd on this node (k3s0).
@@ -48,6 +49,7 @@ kubectl create namespace caas-system --dry-run=client -o yaml | kubectl apply -f
 helm install caas "$HERE/../../charts/caas" -n caas-system \
   --set proxmox.existingSecret=proxmox-credentials \
   --set unifi.enabled=true --set unifi.existingSecret=unifi-credentials
-kubectl apply -f "$HERE/../samples/caas_v1alpha1_vlanpool.yaml"
+# Tenant network allocation (VLAN range, node supernet, ...) is operator config:
+# see the chart's `network:` values. No VLANPool to apply anymore.
 
 echo "Done. UI: http://<node-ip>:30090/"

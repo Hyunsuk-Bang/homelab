@@ -3,7 +3,7 @@
 # It should be run by config/default
 resources:
 - bases/caas.hbang.io_tenantclusters.yaml
-- bases/caas.hbang.io_vlanpools.yaml
+- bases/caas.hbang.io_tenantclusternetworks.yaml
 # +kubebuilder:scaffold:crdkustomizeresource
 
 patches:

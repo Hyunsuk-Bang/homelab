@@ -27,6 +27,9 @@ const (
 	ConditionControlPlaneReady = "ControlPlaneReady"
 	ConditionWorkersReady      = "WorkersReady"
 	ConditionCNIReady          = "CNIReady"
+	// ConditionLoadBalancerReady: the Cilium LB IP pool + L2 policy were applied to the
+	// tenant. Informational; it does not gate Ready.
+	ConditionLoadBalancerReady = "LoadBalancerReady"
 	ConditionReady             = "Ready"
 )
 
@@ -40,10 +43,21 @@ const (
 	PhaseFailed       = "Failed"
 )
 
-// PoolRef references the VLANPool to allocate from.
+// PoolRef is deprecated and ignored; kept so existing manifests still validate.
 type PoolRef struct {
-	// +kubebuilder:default=default
-	Name string `json:"name"`
+	// +optional
+	Name string `json:"name,omitempty"`
+}
+
+// NetworkPin pins the VLAN and/or node subnet instead of allocating them. Only read when
+// the network is first generated.
+type NetworkPin struct {
+	// +kubebuilder:validation:Minimum=2
+	// +kubebuilder:validation:Maximum=4009
+	// +optional
+	VLAN int `json:"vlan,omitempty"`
+	// +optional
+	NodeSubnet string `json:"nodeSubnet,omitempty"`
 }
 
 // ControlPlaneSpec configures the Kamaji hosted control plane.
@@ -87,6 +101,8 @@ type TenantClusterSpec struct {
 	// +optional
 	PoolRef PoolRef `json:"poolRef,omitempty"`
 	// +optional
+	Network *NetworkPin `json:"network,omitempty"`
+	// +optional
 	ControlPlane ControlPlaneSpec `json:"controlPlane,omitempty"`
 	// +optional
 	CNI CNISpec `json:"cni,omitempty"`
@@ -96,8 +112,7 @@ type TenantClusterSpec struct {
 	SSHAuthorizedKeys []string `json:"sshAuthorizedKeys,omitempty"`
 }
 
-// Allocation is the network claim made for this cluster. VLAN is the only quantity
-// allocated; the rest is derived from it (and from the VLANPool constants).
+// Allocation mirrors the TenantClusterNetwork spec for display.
 type Allocation struct {
 	// +optional
 	VLAN int `json:"vlan,omitempty"`
@@ -107,6 +122,8 @@ type Allocation struct {
 	Gateway string `json:"gateway,omitempty"`
 	// +optional
 	HostRange string `json:"hostRange,omitempty"`
+	// +optional
+	LoadBalancerRange string `json:"loadBalancerRange,omitempty"`
 	// +optional
 	PodCIDR string `json:"podCIDR,omitempty"`
 	// +optional
@@ -146,6 +163,8 @@ type TenantClusterStatus struct {
 	// CAPI bundle, credentials and kubeconfig.
 	// +optional
 	Namespace string `json:"namespace,omitempty"`
+	// +optional
+	NetworkRef string `json:"networkRef,omitempty"`
 	// +optional
 	Allocation Allocation `json:"allocation,omitzero"`
 	// +optional

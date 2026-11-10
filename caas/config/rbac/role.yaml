@@ -7,6 +7,19 @@ rules:
 - apiGroups:
   - ""
   resources:
+  - configmaps
+  - secrets
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - ""
+  resources:
   - namespaces
   verbs:
   - create
@@ -15,9 +28,11 @@ rules:
   - list
   - watch
 - apiGroups:
-  - ""
+  - addons.cluster.x-k8s.io
   resources:
-  - secrets
+  - clusterresourcesets
+  - helmchartproxies
+  - helmreleaseproxies
   verbs:
   - create
   - delete
@@ -41,6 +56,7 @@ rules:
 - apiGroups:
   - caas.hbang.io
   resources:
+  - tenantclusternetworks
   - tenantclusters
   verbs:
   - create
@@ -53,26 +69,19 @@ rules:
 - apiGroups:
   - caas.hbang.io
   resources:
+  - tenantclusternetworks/finalizers
   - tenantclusters/finalizers
   verbs:
   - update
 - apiGroups:
   - caas.hbang.io
   resources:
+  - tenantclusternetworks/status
   - tenantclusters/status
-  - vlanpools/status
   verbs:
   - get
   - patch
   - update
-- apiGroups:
-  - caas.hbang.io
-  resources:
-  - vlanpools
-  verbs:
-  - get
-  - list
-  - watch
 - apiGroups:
   - cluster.x-k8s.io
   resources:

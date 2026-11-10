@@ -1,95 +1,128 @@
 {{define "list.html"}}<!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>caas</title>
+<title>Clusters · caas</title>
+{{template "head"}}
 <style>
-  :root { color-scheme: light dark; }
-  body { font-family: ui-sans-serif, system-ui, sans-serif; margin: 0; background: #0f1419; color: #e6e6e6; }
-  header { padding: 16px 24px; background: #15202b; border-bottom: 1px solid #2a3744; }
-  header h1 { margin: 0; font-size: 18px; }
-  header span { color: #8aa; font-size: 13px; }
-  main { padding: 24px; max-width: 1100px; margin: 0 auto; }
-  h2 { font-size: 15px; color: #9ab; margin: 24px 0 8px; }
-  table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #2a3744; }
-  th { color: #8aa; font-weight: 600; }
-  a { color: #6cb6ff; text-decoration: none; }
-  a:hover { text-decoration: underline; }
-  .pill { padding: 2px 8px; border-radius: 10px; font-size: 11px; font-weight: 600; }
-  .Ready { background: #14391f; color: #6ee787; }
-  .Provisioning, .Allocating, .Deleting { background: #3a2f12; color: #f0c674; }
-  .Failed, .Pending { background: #3a1414; color: #ff8a8a; }
-  form.card { background: #15202b; border: 1px solid #2a3744; border-radius: 8px; padding: 16px; }
-  form.card label { display: block; font-size: 12px; color: #9ab; margin: 8px 0 2px; }
-  form.card input, form.card select { background: #0f1419; color: #e6e6e6; border: 1px solid #2a3744; border-radius: 5px; padding: 6px 8px; font-size: 13px; }
-  .row { display: flex; gap: 16px; flex-wrap: wrap; }
-  .row > div { flex: 1; min-width: 160px; }
-  button { background: #1f6feb; color: #fff; border: 0; border-radius: 5px; padding: 7px 14px; font-size: 13px; cursor: pointer; margin-top: 12px; }
-  button.danger { background: #b62324; padding: 3px 9px; margin: 0; font-size: 12px; }
-  .muted { color: #678; }
-  .owner { color: #9ab; font-size: 11px; }
-  .workers fieldset { border: 1px solid #2a3744; border-radius: 6px; padding: 8px 12px; margin-top: 4px; }
-  .workers input { width: 64px; }
-  .workers select { min-width: 220px; }
-  .wtable { width: auto; }
-  .wtable th { color: #8aa; font-weight: 600; font-size: 11px; padding: 2px 10px; border: 0; }
-  .wtable td { padding: 3px 10px; border: 0; }
+  .launch { background: var(--panel); border: 1px solid var(--rule); border-radius: 10px; padding: 22px 24px 24px; margin-bottom: 44px; }
+  .fields { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+  .f { display: flex; flex-direction: column; gap: 6px; font-size: 13px; font-weight: 500; color: var(--ink-2); }
+  .sizes { border: 0; padding: 0; margin: 20px 0 0; min-width: 0; }
+  .sizes legend { font-size: 13px; font-weight: 500; color: var(--ink-2); padding: 0; margin-bottom: 6px; }
+  .size-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+  .size { position: relative; display: flex; flex-direction: column; gap: 0; padding: 12px 14px; border: 1px solid var(--rule); border-radius: 8px; cursor: pointer; background: var(--panel); }
+  .size:hover { border-color: var(--ink-3); }
+  .size input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+  .size-name { font-size: 16px; font-weight: 650; font-stretch: 85%; text-transform: capitalize; margin-bottom: 2px; }
+  .size-spec { font-size: 13px; color: var(--ink-3); }
+  .size:has(input:checked) { border-color: var(--cobalt); box-shadow: inset 0 0 0 1px var(--cobalt); }
+  .size:has(input:checked) .size-name { color: var(--cobalt); }
+  .size:has(input:focus-visible) { outline: 2px solid var(--cobalt); outline-offset: 2px; }
+  .notice { margin: 18px 0 0; padding: 10px 12px; border-left: 3px solid var(--active); background: color-mix(in oklab, var(--active) 10%, transparent); font-size: 14px; }
+  .submit { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin-top: 22px; }
+  .hint { font-size: 13px; color: var(--ink-3); }
+
+  .sec-head { display: flex; align-items: baseline; gap: 10px; }
+  .sec-head h2 { margin-bottom: 8px; }
+  .count { font-size: 14px; color: var(--ink-3); }
+  .clusters { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--rule); }
+  .cl {
+    display: grid; align-items: center; column-gap: 20px; row-gap: 12px; padding: 18px 4px 20px;
+    grid-template-columns: minmax(0, 1.6fr) minmax(0, 1.4fr) 104px 52px 76px;
+    grid-template-areas: "main net workers age act" "track track track track track";
+    border-bottom: 1px solid var(--rule);
+  }
+  .cl-main { grid-area: main; display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .cl-name { font-size: 19px; font-weight: 650; font-stretch: 82%; text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cl-name:hover { text-decoration: underline; text-underline-offset: 3px; }
+  .cl-net { grid-area: net; display: flex; align-items: center; gap: 10px; font-size: 14px; color: var(--ink-2); min-width: 0; }
+  .cl-workers { grid-area: workers; font-size: 14px; color: var(--ink-2); }
+  .cl-age { grid-area: age; font-size: 14px; color: var(--ink-3); }
+  .cl-act { grid-area: act; justify-self: end; }
+  .cl .track { grid-area: track; }
+  .empty { padding: 36px 4px; color: var(--ink-2); border-bottom: 1px solid var(--rule); }
+
+  @media (max-width: 760px) {
+    .launch { padding: 18px 16px 20px; }
+    .fields, .size-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+    .f-name { grid-column: 1 / -1; }
+    .cl { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "main act" "net net" "workers age" "track track"; }
+    .cl-age { justify-self: end; }
+  }
 </style>
 </head>
 <body>
-<header><h1>caas <span>&mdash; tenant cluster launcher</span></h1></header>
-<main>
-  <h2>Launch a cluster</h2>
-  <form class="card" method="post" action="/clusters">
-    <div class="row">
-      <div><label>Name</label><input name="name" placeholder="team-blue" required></div>
-      <div><label>Kubernetes version</label>
-        <select name="kubernetesVersion">
-          {{range .KubernetesVersions}}<option value="{{.}}">{{.}}</option>{{end}}
-        </select>
+{{template "masthead"}}
+<main class="wrap">
+  <section class="launch" aria-labelledby="launch-title">
+    <h2 id="launch-title">Launch a cluster</h2>
+    <form method="post" action="/clusters">
+      <div class="fields">
+        <label class="f f-name">Name
+          <input name="name" placeholder="team-blue" required pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?" maxlength="40" autocomplete="off"
+            title="Lowercase letters, digits and dashes">
+        </label>
+        <label class="f">Kubernetes version
+          <select name="kubernetesVersion">
+            {{range .KubernetesVersions}}<option value="{{.}}">{{.}}</option>{{end}}
+          </select>
+        </label>
+        <label class="f">Workers
+          <input name="workers" type="number" min="1" max="60" value="3">
+        </label>
+        <label class="f">Control-plane replicas
+          <input name="cpReplicas" type="number" min="1" max="5" value="1">
+        </label>
       </div>
-      <div><label>Control-plane replicas</label><input name="cpReplicas" type="number" min="1" value="1"></div>
-    </div>
-    <div class="row">
-      <div><label>Workers</label><input name="workers" type="number" min="1" value="3"></div>
-      <div><label>Worker size</label>
-        <select name="size">
-          {{$def := .DefaultSize}}{{range .Sizes}}<option value="{{.Name}}"{{if eq .Name $def}} selected{{end}}>{{.Label}}</option>{{end}}
-        </select>
+      <fieldset class="sizes">
+        <legend>Worker size</legend>
+        <div class="size-grid">
+          {{$def := .DefaultSize}}{{range .Sizes}}
+          <label class="size">
+            <input type="radio" name="size" value="{{.Name}}"{{if eq .Name $def}} checked{{end}}>
+            <span class="size-name">{{.Name}}</span>
+            <span class="size-spec">{{.Cores}} vCPU, {{.MemoryGiB}} GiB RAM</span>
+            <span class="size-spec">{{.DiskGiB}} GiB disk</span>
+          </label>
+          {{end}}
+        </div>
+      </fieldset>
+      {{if .TemplateError}}<p class="notice">{{.TemplateError}}</p>{{end}}
+      <div class="submit">
+        <button class="btn btn-primary" type="submit"{{if .TemplateError}} disabled{{end}}>Launch cluster</button>
+        <span class="hint">The VLAN, subnet and host placement are picked for you.</span>
       </div>
-    </div>
-    <button type="submit">Launch</button>
-    <span class="muted">&nbsp; namespace: {{.Namespace}}</span>
-  </form>
+    </form>
+  </section>
 
-  <h2>Clusters</h2>
-  <table>
-    <thead><tr>
-      <th>Name</th><th>Phase</th><th>Owner</th><th>VLAN</th><th>Endpoint</th><th>Workers</th>
-      <th>CP</th><th>CNI</th><th>Ready</th><th>Age</th><th></th>
-    </tr></thead>
-    <tbody>
+  <section aria-labelledby="clusters-title">
+    <div class="sec-head"><h2 id="clusters-title">Clusters</h2><span class="count">{{len .Clusters}}</span></div>
+    <ul class="clusters">
     {{range .Clusters}}
-      <tr>
-        <td><a href="/clusters/{{.Namespace}}/{{.Name}}">{{.Name}}</a></td>
-        <td><span class="pill {{.Status.Phase}}">{{if .Status.Phase}}{{.Status.Phase}}{{else}}-{{end}}</span></td>
-        <td><span class="owner">{{managedBy .}}</span></td>
-        <td>{{if .Status.Allocation.VLAN}}{{.Status.Allocation.VLAN}}{{else}}-{{end}}</td>
-        <td class="muted">{{if .Status.ControlPlaneEndpoint}}{{.Status.ControlPlaneEndpoint}}{{else}}-{{end}}</td>
-        <td>{{.Status.ObservedWorkers.Ready}}/{{.Status.ObservedWorkers.Desired}}</td>
-        <td>{{cond . "ControlPlaneReady"}}</td>
-        <td>{{cond . "CNIReady"}}</td>
-        <td>{{cond . "Ready"}}</td>
-        <td class="muted">{{age .CreationTimestamp}}</td>
-        <td>{{if uiManaged .}}<form method="post" action="/clusters/{{.Namespace}}/{{.Name}}/delete" onsubmit="return confirm('Delete {{.Name}}? This destroys its VMs.')"><button class="danger" type="submit">delete</button></form>{{else}}<span class="muted" title="Managed by GitOps">git</span>{{end}}</td>
-      </tr>
+      <li class="cl" style="--h: {{vlanHue .Status.Allocation.VLAN}}">
+        <div class="cl-main">
+          <a class="cl-name" href="/clusters/{{.Namespace}}/{{.Name}}">{{.Name}}</a>
+          <span class="phase phase-{{phase .}}">{{if .Status.Phase}}{{.Status.Phase}}{{else}}Pending{{end}}</span>
+          {{if not (uiManaged .)}}<span class="owner" title="Created from git; change it there">GitOps</span>{{end}}
+        </div>
+        <div class="cl-net">
+          {{if .Status.Allocation.VLAN}}<span class="vlan">VLAN {{.Status.Allocation.VLAN}}</span><span>{{.Status.Allocation.NodeSubnet}}</span>
+          {{else}}<span class="vlan vlan-none">No network yet</span>{{end}}
+        </div>
+        <div class="cl-workers">{{.Status.ObservedWorkers.Ready}}/{{.Status.ObservedWorkers.Desired}} workers</div>
+        <div class="cl-age" title="Age">{{age .CreationTimestamp}}</div>
+        <div class="cl-act">
+          {{if uiManaged .}}<form method="post" action="/clusters/{{.Namespace}}/{{.Name}}/delete" onsubmit="return confirm('Delete {{.Name}}? Its VMs and network are destroyed.')"><button class="btn btn-ghost btn-sm" type="submit">Delete</button></form>{{end}}
+        </div>
+        <ol class="track" aria-label="Provisioning steps">
+          {{range stages .}}<li class="st st-{{.State}}" title="{{.Message}}"><span class="st-bar"></span><span class="st-name">{{.Name}}</span></li>{{end}}
+        </ol>
+      </li>
     {{else}}
-      <tr><td colspan="11" class="muted">No clusters yet &mdash; launch one above.</td></tr>
+      <li class="empty">No clusters yet. Launch one above and follow its progress here.</li>
     {{end}}
-    </tbody>
-  </table>
+    </ul>
+  </section>
 </main>
 </body>
 </html>{{end}}

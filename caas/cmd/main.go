@@ -19,11 +19,12 @@ package main
 import (
 	"crypto/tls"
 	"flag"
+	"fmt"
+	"net/netip"
 	"os"
+	"strconv"
 	"strings"
 
-	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
-	// to ensure that exec-entrypoint and run can make use of them.
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
 	"k8s.io/apimachinery/pkg/runtime"
@@ -38,8 +39,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
 	caasv1alpha1 "github.com/hbang/caas/api/v1alpha1"
+	"github.com/hbang/caas/internal/allocator"
 	"github.com/hbang/caas/internal/controller"
 	"github.com/hbang/caas/internal/network"
+	"github.com/hbang/caas/internal/proxmox"
 	"github.com/hbang/caas/internal/render"
 	"github.com/hbang/caas/internal/web"
 	// +kubebuilder:scaffold:imports
@@ -96,10 +99,33 @@ func main() {
 		"Address the web UI binds to (empty to disable)")
 	flag.StringVar(&webNamespace, "web-namespace", valueOrEnv("WEB_NAMESPACE", "default"),
 		"Namespace the web UI creates TenantClusters in")
-	flag.StringVar(&webNodeTemplates, "web-node-templates", valueOrEnv("WEB_NODE_TEMPLATES", "lab01=106,lab02=107,lab03=108"),
-		"Proxmox node=templateID pairs offered in the launch form")
+	flag.StringVar(&webNodeTemplates, "web-node-templates", valueOrEnv("WEB_NODE_TEMPLATES", ""),
+		"Static node=templateID pairs; when empty, templates tagged "+proxmox.TagPrefix+"<version> are discovered on Proxmox")
 	flag.StringVar(&webK8sVersions, "web-kubernetes-versions", valueOrEnv("WEB_KUBERNETES_VERSIONS", "v1.34.3"),
-		"Comma-separated Kubernetes versions offered in the launch form (each needs a matching image template)")
+		"Kubernetes versions offered with --web-node-templates (ignored with discovery)")
+	var netVLANRange, netSupernet, netHostRange, netLBRange, netPods, netServices, netDNS, netCPPool string
+	var netSubnetPrefix, netGatewayOffset int
+	flag.StringVar(&netVLANRange, "network-vlan-range", valueOrEnv("NETWORK_VLAN_RANGE", "30-33"),
+		"Inclusive VLAN range auto-allocated to tenant networks, e.g. 30-99 (UniFi allows 2-4009)")
+	flag.StringVar(&netSupernet, "network-node-supernet", valueOrEnv("NETWORK_NODE_SUPERNET", "10.100.0.0/16"),
+		"IPv4 block carved into per-tenant node subnets")
+	flag.IntVar(&netSubnetPrefix, "network-subnet-prefix", intOrEnv("NETWORK_SUBNET_PREFIX", 24),
+		"Prefix length of each tenant node subnet")
+	flag.IntVar(&netGatewayOffset, "network-gateway-offset", intOrEnv("NETWORK_GATEWAY_OFFSET", 1),
+		"Gateway address offset within each node subnet (1 => x.x.x.1)")
+	flag.StringVar(&netHostRange, "network-host-range", valueOrEnv("NETWORK_HOST_RANGE", "10-199"),
+		"Offsets within each node subnet bounding worker VM IPs, e.g. 10-199")
+	flag.StringVar(&netLBRange, "network-lb-range", valueOrEnv("NETWORK_LB_RANGE", "200-250"),
+		"Offsets within each node subnet handed to Cilium for LoadBalancer Services (announced via ARP); "+
+			"must not overlap --network-host-range; \"none\" disables")
+	flag.StringVar(&netPods, "network-pods", valueOrEnv("NETWORK_PODS", "10.244.0.0/16"),
+		"Pod CIDR for new tenant clusters (shared by all tenants)")
+	flag.StringVar(&netServices, "network-services", valueOrEnv("NETWORK_SERVICES", "10.96.0.0/16"),
+		"Service CIDR for new tenant clusters (shared by all tenants)")
+	flag.StringVar(&netDNS, "network-dns", valueOrEnv("NETWORK_DNS", "8.8.8.8,1.1.1.1"),
+		"Comma-separated DNS servers for tenant nodes")
+	flag.StringVar(&netCPPool, "network-cp-vip-pool", valueOrEnv("NETWORK_CP_VIP_POOL", "172.17.0.0/16"),
+		"Management-side pool Kamaji control-plane VIPs come from (tenants may reach it on tcp/6443)")
 	opts := zap.Options{
 		Development: true,
 	}
@@ -108,12 +134,6 @@ func main() {
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
 
-	// if the enable-http2 flag is false (the default), http/2 should be disabled
-	// due to its vulnerabilities. More specifically, disabling http/2 will
-	// prevent from being vulnerable to the HTTP/2 Stream Cancellation and
-	// Rapid Reset CVEs. For more information see:
-	// - https://github.com/advisories/GHSA-qppj-fm5r-hxr3
-	// - https://github.com/advisories/GHSA-4374-p667-p6c8
 	disableHTTP2 := func(c *tls.Config) {
 		setupLog.Info("disabling http/2")
 		c.NextProtos = []string{"http/1.1"}
@@ -123,7 +143,6 @@ func main() {
 		tlsOpts = append(tlsOpts, disableHTTP2)
 	}
 
-	// Initial webhook TLS options
 	webhookTLSOpts := tlsOpts
 	webhookServerOptions := webhook.Options{
 		TLSOpts: webhookTLSOpts,
@@ -140,10 +159,6 @@ func main() {
 
 	webhookServer := webhook.NewServer(webhookServerOptions)
 
-	// Metrics endpoint is enabled in 'config/default/kustomization.yaml'. The Metrics options configure the server.
-	// More info:
-	// - https://pkg.go.dev/sigs.k8s.io/controller-runtime@v0.23.0/pkg/metrics/server
-	// - https://book.kubebuilder.io/reference/metrics.html
 	metricsServerOptions := metricsserver.Options{
 		BindAddress:   metricsAddr,
 		SecureServing: secureMetrics,
@@ -151,21 +166,9 @@ func main() {
 	}
 
 	if secureMetrics {
-		// FilterProvider is used to protect the metrics endpoint with authn/authz.
-		// These configurations ensure that only authorized users and service accounts
-		// can access the metrics endpoint. The RBAC are configured in 'config/rbac/kustomization.yaml'. More info:
-		// https://pkg.go.dev/sigs.k8s.io/controller-runtime@v0.23.0/pkg/metrics/filters#WithAuthenticationAndAuthorization
 		metricsServerOptions.FilterProvider = filters.WithAuthenticationAndAuthorization
 	}
 
-	// If the certificate is not specified, controller-runtime will automatically
-	// generate self-signed certificates for the metrics server. While convenient for development and testing,
-	// this setup is not recommended for production.
-	//
-	// TODO(user): If you enable certManager, uncomment the following lines:
-	// - [METRICS-WITH-CERTS] at config/default/kustomization.yaml to generate and use certificates
-	// managed by cert-manager for the metrics server.
-	// - [PROMETHEUS-WITH-CERTS] at config/prometheus/kustomization.yaml for TLS certification.
 	if len(metricsCertPath) > 0 {
 		setupLog.Info("Initializing metrics certificate watcher using provided certificates",
 			"metrics-cert-path", metricsCertPath, "metrics-cert-name", metricsCertName, "metrics-cert-key", metricsCertKey)
@@ -182,22 +185,20 @@ func main() {
 		HealthProbeBindAddress: probeAddr,
 		LeaderElection:         enableLeaderElection,
 		LeaderElectionID:       "9688a115.hbang.io",
-		// LeaderElectionReleaseOnCancel defines if the leader should step down voluntarily
-		// when the Manager ends. This requires the binary to immediately end when the
-		// Manager is stopped, otherwise, this setting is unsafe. Setting this significantly
-		// speeds up voluntary leader transitions as the new leader don't have to wait
-		// LeaseDuration time first.
-		//
-		// In the default scaffold provided, the program ends immediately after
-		// the manager stops, so would be fine to enable this option. However,
-		// if you are doing or is intended to do any operation such as perform cleanups
-		// after the manager stops then its usage might be unsafe.
-		// LeaderElectionReleaseOnCancel: true,
 	})
 	if err != nil {
 		setupLog.Error(err, "unable to start manager")
 		os.Exit(1)
 	}
+
+	netCfg, err := networkConfig(netVLANRange, netSupernet, netSubnetPrefix, netGatewayOffset, netHostRange, netLBRange,
+		netPods, netServices, netDNS, netCPPool)
+	if err != nil {
+		setupLog.Error(err, "invalid --network-* configuration")
+		os.Exit(1)
+	}
+	setupLog.Info("network allocation", "vlans", netVLANRange, "supernet", netSupernet,
+		"subnetPrefix", netSubnetPrefix, "hosts", netHostRange, "loadBalancer", netLBRange, "pods", netPods, "services", netServices)
 
 	var netProvider network.Provider = network.Noop{}
 	if u := os.Getenv("UNIFI_URL"); u != "" && os.Getenv("UNIFI_API_KEY") != "" {
@@ -221,28 +222,48 @@ func main() {
 			TokenID: proxmoxTokenID,
 			Secret:  proxmoxSecret,
 		},
-		Network: netProvider,
+		Network:   netCfg,
+		APIReader: mgr.GetAPIReader(),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "TenantCluster")
+		os.Exit(1)
+	}
+	if err := (&controller.TenantClusterNetworkReconciler{
+		Client:   mgr.GetClient(),
+		Scheme:   mgr.GetScheme(),
+		Provider: netProvider,
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "controller", "TenantClusterNetwork")
 		os.Exit(1)
 	}
 	// +kubebuilder:scaffold:builder
 
 	if webAddr != "" {
-		nodes, err := web.ParseNodeTemplates(webNodeTemplates)
-		if err != nil {
-			setupLog.Error(err, "invalid --web-node-templates")
+		var templates web.TemplateSource
+		switch {
+		case webNodeTemplates != "":
+			nodes, err := web.ParseNodeTemplates(webNodeTemplates)
+			if err != nil {
+				setupLog.Error(err, "invalid --web-node-templates")
+				os.Exit(1)
+			}
+			templates = web.StaticTemplates{Nodes: nodes, Versions: splitCSV(webK8sVersions)}
+			setupLog.Info("worker templates: static", "nodes", webNodeTemplates, "versions", webK8sVersions)
+		case proxmoxURL != "" && proxmoxTokenID != "":
+			templates = proxmox.New(proxmox.Config{
+				URL: proxmoxURL, TokenID: proxmoxTokenID, Secret: proxmoxSecret, InsecureSkipVerify: true,
+			})
+			setupLog.Info("worker templates: discovered on Proxmox", "tag", proxmox.TagPrefix+"<version>")
+		default:
+			setupLog.Error(nil, "web UI needs Proxmox credentials or --web-node-templates")
 			os.Exit(1)
 		}
-		k8sVersions := splitCSV(webK8sVersions)
-		// Direct (uncached) client so the UI reads/writes without standing up
-		// informers for Secrets etc.
 		webClient, err := client.New(mgr.GetConfig(), client.Options{Scheme: scheme})
 		if err != nil {
 			setupLog.Error(err, "unable to build web client")
 			os.Exit(1)
 		}
-		srv, err := web.NewServer(webClient, webAddr, webNamespace, nodes, k8sVersions)
+		srv, err := web.NewServer(webClient, webAddr, webNamespace, templates)
 		if err != nil {
 			setupLog.Error(err, "unable to create web server")
 			os.Exit(1)
@@ -268,6 +289,36 @@ func main() {
 		setupLog.Error(err, "problem running manager")
 		os.Exit(1)
 	}
+}
+
+func networkConfig(vlans, supernet string, prefix, gwOffset int, hosts, lb, pods, services, dns, cpPool string) (allocator.Config, error) {
+	cfg := allocator.Config{
+		SubnetPrefix: prefix, GatewayOffset: gwOffset,
+		Pods: pods, Services: services, DNS: splitCSV(dns), ControlPlaneVIPPool: cpPool,
+	}
+	var err error
+	if cfg.VLANStart, cfg.VLANEnd, err = allocator.ParseRange(vlans); err != nil {
+		return cfg, err
+	}
+	if cfg.HostStart, cfg.HostEnd, err = allocator.ParseRange(hosts); err != nil {
+		return cfg, err
+	}
+	if lb = strings.TrimSpace(lb); lb != "" && lb != "none" {
+		if cfg.LBStart, cfg.LBEnd, err = allocator.ParseRange(lb); err != nil {
+			return cfg, fmt.Errorf("load balancer range: %w", err)
+		}
+	}
+	if cfg.NodeSupernet, err = netip.ParsePrefix(supernet); err != nil {
+		return cfg, fmt.Errorf("node supernet: %w", err)
+	}
+	return cfg, cfg.Validate()
+}
+
+func intOrEnv(env string, def int) int {
+	if v, err := strconv.Atoi(os.Getenv(env)); err == nil {
+		return v
+	}
+	return def
 }
 
 func valueOrEnv(env, def string) string {

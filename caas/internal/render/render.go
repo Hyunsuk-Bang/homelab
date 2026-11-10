@@ -4,7 +4,7 @@ Copyright 2026.
 Licensed under the Apache License, Version 2.0 (the "License").
 */
 
-// Package render turns a TenantCluster + its network Allocation into the Cluster
+// Package render turns a TenantCluster + its TenantClusterNetwork into the Cluster
 // API object bundle (Kamaji control plane, Proxmox infra, workers). Objects are
 // emitted as unstructured so we don't need to vendor the CAPI/capmox/Kamaji Go
 // types. Every object carries the fixes validated against the live homelab:
@@ -15,6 +15,8 @@ package render
 
 import (
 	"fmt"
+	"net/netip"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
@@ -34,11 +36,26 @@ const (
 	gvBootstrap = "bootstrap.cluster.x-k8s.io/v1beta1"
 	gvInfra     = "infrastructure.cluster.x-k8s.io/v1alpha1"
 	gvKamaji    = "controlplane.cluster.x-k8s.io/v1alpha1"
+	gvAddonHelm = "addons.cluster.x-k8s.io/v1alpha1" // CAAPH
+	gvAddonCRS  = "addons.cluster.x-k8s.io/v1beta1"  // CAPI ClusterResourceSet
 
-	credsSuffix          = "-proxmox-credentials"
-	kubeletFeatureGates  = "KubeletCrashLoopBackOffMax=true,KubeletEnsureSecretPulledImages=true"
-	providerIDFromMeta   = "proxmox://{{ ds.meta_data.instance_id }}"
-	kubeadmConfigSuffix  = "-worker"
+	credsSuffix         = "-proxmox-credentials"
+	kubeletFeatureGates = "KubeletCrashLoopBackOffMax=true,KubeletEnsureSecretPulledImages=true"
+	providerIDFromMeta  = "proxmox://{{ ds.meta_data.instance_id }}"
+	kubeadmConfigSuffix = "-worker"
+
+	// Cilium chart installed into every tenant by CAAPH. Bumping the version here upgrades
+	// all tenants (reconcileStrategy Continuous).
+	ciliumRepo    = "https://helm.cilium.io"
+	ciliumVersion = "1.19.1"
+)
+
+// GVKs the controller reads/deletes outside of rendering.
+const (
+	HelmChartProxyAPIVersion   = gvAddonHelm
+	HelmReleaseProxyAPIVersion = gvAddonHelm
+	// HelmChartProxyNameLabel is set by CAAPH on each HelmReleaseProxy it creates.
+	HelmChartProxyNameLabel = "helmreleaseproxy.addons.cluster.x-k8s.io/helmchartproxy-name"
 )
 
 // ClusterNamespace is the dedicated namespace the operator creates for a cluster's
@@ -54,15 +71,22 @@ func CredentialsSecretName(tc *caasv1alpha1.TenantCluster) string {
 	return tc.Name + credsSuffix
 }
 
+// KubeProxyReplaced reports whether Cilium replaces kube-proxy in this tenant. With no CNI
+// nothing would route Services, so Kamaji's kube-proxy addon stays.
+func KubeProxyReplaced(tc *caasv1alpha1.TenantCluster) bool {
+	return tc.Spec.CNI.Type != "none"
+}
+
 // ControlPlane renders the KamajiControlPlane. It does not depend on the
 // allocation, so it can be applied first to obtain the control-plane VIP.
 func ControlPlane(tc *caasv1alpha1.TenantCluster) *unstructured.Unstructured {
+	addons := map[string]any{"coreDNS": map[string]any{}}
+	if !KubeProxyReplaced(tc) {
+		addons["kubeProxy"] = map[string]any{}
+	}
 	return obj(gvKamaji, "KamajiControlPlane", tc.Name, ClusterNamespace(tc), map[string]any{
 		"dataStoreName": "default",
-		"addons": map[string]any{
-			"coreDNS":   map[string]any{},
-			"kubeProxy": map[string]any{},
-		},
+		"addons":        addons,
 		"kubelet": map[string]any{
 			"cgroupfs":              "systemd",
 			"preferredAddressTypes": []any{"InternalIP"},
@@ -90,10 +114,14 @@ func CredentialsSecret(tc *caasv1alpha1.TenantCluster, cfg ProxmoxConfig) *unstr
 
 // InfraCluster renders the ProxmoxCluster. endpoint must be the Kamaji VIP
 // (host:port handled by caller via host/port fields).
-func InfraCluster(tc *caasv1alpha1.TenantCluster, pool *caasv1alpha1.VLANPool, alloc caasv1alpha1.Allocation, host string, port int64) *unstructured.Unstructured {
-	dns := pool.Spec.DNS
+func InfraCluster(tc *caasv1alpha1.TenantCluster, net caasv1alpha1.TenantClusterNetworkSpec, host string, port int64) *unstructured.Unstructured {
+	dns := net.DNS
 	if len(dns) == 0 {
 		dns = []string{"8.8.8.8", "1.1.1.1"}
+	}
+	prefix := 24
+	if p, err := netip.ParsePrefix(net.NodeSubnet); err == nil {
+		prefix = p.Bits()
 	}
 	// NOTE: allowedNodes is deliberately NOT set. Our image templates are on
 	// node-local storage (local-lvm), so a VM can only be cloned onto the node that
@@ -110,9 +138,9 @@ func InfraCluster(tc *caasv1alpha1.TenantCluster, pool *caasv1alpha1.VLANPool, a
 			"port": port,
 		},
 		"ipv4Config": map[string]any{
-			"addresses": []any{alloc.HostRange},
-			"gateway":   alloc.Gateway,
-			"prefix":    int64(pool.Spec.NodeNetwork.Prefix),
+			"addresses": []any{net.HostRange.Start + "-" + net.HostRange.End},
+			"gateway":   net.Gateway,
+			"prefix":    int64(prefix),
 		},
 		"credentialsRef": map[string]any{
 			"name":      CredentialsSecretName(tc),
@@ -121,12 +149,30 @@ func InfraCluster(tc *caasv1alpha1.TenantCluster, pool *caasv1alpha1.VLANPool, a
 	})
 }
 
+// ClusterLabels is the label set on the CAPI Cluster, which CAAPH HelmChartProxy selectors
+// match: the TenantCluster's own labels minus ArgoCD tracking and caas-internal keys
+// (copying ArgoCD's tracking label would make ArgoCD treat the Cluster as part of the
+// TenantCluster's app and prune it), plus caas.hbang.io/cluster=<name>.
+func ClusterLabels(tc *caasv1alpha1.TenantCluster) map[string]string {
+	out := map[string]string{}
+	for k, v := range tc.Labels {
+		if k == "app.kubernetes.io/instance" ||
+			strings.HasPrefix(k, "argocd.argoproj.io/") ||
+			strings.HasPrefix(k, "caas.hbang.io/") {
+			continue
+		}
+		out[k] = v
+	}
+	out[caasv1alpha1.LabelCluster] = tc.Name
+	return out
+}
+
 // Cluster renders the top-level CAPI Cluster wiring Kamaji + Proxmox together.
-func Cluster(tc *caasv1alpha1.TenantCluster, alloc caasv1alpha1.Allocation) *unstructured.Unstructured {
-	return obj(gvCore, "Cluster", tc.Name, ClusterNamespace(tc), map[string]any{
+func Cluster(tc *caasv1alpha1.TenantCluster, net caasv1alpha1.TenantClusterNetworkSpec) *unstructured.Unstructured {
+	u := obj(gvCore, "Cluster", tc.Name, ClusterNamespace(tc), map[string]any{
 		"clusterNetwork": map[string]any{
-			"pods":     map[string]any{"cidrBlocks": []any{alloc.PodCIDR}},
-			"services": map[string]any{"cidrBlocks": []any{alloc.ServiceCIDR}},
+			"pods":     map[string]any{"cidrBlocks": []any{net.Pods}},
+			"services": map[string]any{"cidrBlocks": []any{net.Services}},
 		},
 		"controlPlaneRef": map[string]any{
 			"apiVersion": gvKamaji, // v1alpha1 — v1alpha2 is NOT served
@@ -139,14 +185,110 @@ func Cluster(tc *caasv1alpha1.TenantCluster, alloc caasv1alpha1.Allocation) *uns
 			"name":       tc.Name,
 		},
 	})
+	u.SetLabels(ClusterLabels(tc))
+	return u
+}
+
+// CNIName is the name of the cluster's CNI HelmChartProxy.
+func CNIName(tc *caasv1alpha1.TenantCluster) string {
+	return tc.Name + "-cilium"
+}
+
+// CNI renders a CAAPH HelmChartProxy installing Cilium into this one cluster (selected by
+// caas.hbang.io/cluster). Values are baked in here rather than via valuesTemplate since the
+// operator already knows them. takeOwnership lets Helm adopt the Cilium objects on tenants
+// that predate CAAPH (applied from a pre-rendered manifest). wait is off: Cilium pods can't
+// go Ready until workers join, and nodes can't join Ready without Cilium.
+//
+// Cilium replaces kube-proxy, so it can't reach the API server through the kubernetes
+// Service ClusterIP and is pointed at the Kamaji endpoint (apiHost:apiPort) directly. L2
+// announcements answer ARP for LoadBalancer IPs on the node VLAN; they require kube-proxy
+// replacement.
+func CNI(tc *caasv1alpha1.TenantCluster, net caasv1alpha1.TenantClusterNetworkSpec, apiHost string, apiPort int64) *unstructured.Unstructured {
+	return obj(gvAddonHelm, "HelmChartProxy", CNIName(tc), ClusterNamespace(tc), map[string]any{
+		"clusterSelector": map[string]any{
+			"matchLabels": map[string]any{caasv1alpha1.LabelCluster: tc.Name},
+		},
+		"repoURL":           ciliumRepo,
+		"chartName":         "cilium",
+		"version":           ciliumVersion,
+		"releaseName":       "cilium",
+		"namespace":         "kube-system",
+		"reconcileStrategy": "Continuous",
+		"options": map[string]any{
+			"takeOwnership": true,
+		},
+		"valuesTemplate": fmt.Sprintf(`ipam:
+  mode: cluster-pool
+  operator:
+    clusterPoolIPv4PodCIDRList: [%q]
+operator:
+  replicas: 1
+kubeProxyReplacement: true
+k8sServiceHost: %q
+k8sServicePort: %d
+l2announcements:
+  enabled: true
+`, net.Pods, apiHost, apiPort),
+	})
+}
+
+// LoadBalancerName names the ClusterResourceSet and ConfigMap carrying the tenant's LB config.
+func LoadBalancerName(tc *caasv1alpha1.TenantCluster) string {
+	return tc.Name + "-cilium-lb"
+}
+
+// LoadBalancer renders a ConfigMap holding a CiliumLoadBalancerIPPool (the network's
+// loadBalancerRange) and a CiliumL2AnnouncementPolicy (announce every LB IP from every
+// node), plus a ClusterResourceSet that applies it to this one cluster. The Reconcile
+// strategy re-applies when the ConfigMap changes. Returns nil when the network has no LB
+// range or Cilium isn't installed.
+func LoadBalancer(tc *caasv1alpha1.TenantCluster, net caasv1alpha1.TenantClusterNetworkSpec) []*unstructured.Unstructured {
+	lb := net.LoadBalancerRange
+	if lb == nil || !KubeProxyReplaced(tc) {
+		return nil
+	}
+	name := LoadBalancerName(tc)
+	manifest := fmt.Sprintf(`apiVersion: cilium.io/v2
+kind: CiliumLoadBalancerIPPool
+metadata:
+  name: caas-default
+spec:
+  blocks:
+  - start: %q
+    stop: %q
+---
+apiVersion: cilium.io/v2alpha1
+kind: CiliumL2AnnouncementPolicy
+metadata:
+  name: caas-default
+spec:
+  loadBalancerIPs: true
+`, lb.Start, lb.End)
+
+	cm := &unstructured.Unstructured{}
+	cm.SetAPIVersion("v1")
+	cm.SetKind("ConfigMap")
+	cm.SetName(name)
+	cm.SetNamespace(ClusterNamespace(tc))
+	_ = unstructured.SetNestedStringMap(cm.Object, map[string]string{"cilium-lb.yaml": manifest}, "data")
+
+	crs := obj(gvAddonCRS, "ClusterResourceSet", name, ClusterNamespace(tc), map[string]any{
+		"clusterSelector": map[string]any{
+			"matchLabels": map[string]any{caasv1alpha1.LabelCluster: tc.Name},
+		},
+		"resources": []any{map[string]any{"kind": "ConfigMap", "name": name}},
+		"strategy":  "Reconcile",
+	})
+	return []*unstructured.Unstructured{cm, crs}
 }
 
 // Workers renders the shared KubeadmConfigTemplate plus, per pool, a
-// ProxmoxMachineTemplate and a MachineDeployment.
-func Workers(tc *caasv1alpha1.TenantCluster, alloc caasv1alpha1.Allocation) []*unstructured.Unstructured {
+// ProxmoxMachineTemplate and a MachineDeployment. All pools share one KubeadmConfigTemplate.
+func Workers(tc *caasv1alpha1.TenantCluster, net caasv1alpha1.TenantClusterNetworkSpec) []*unstructured.Unstructured {
 	out := []*unstructured.Unstructured{kubeadmConfigTemplate(tc)}
 	for _, p := range tc.Spec.Workers {
-		out = append(out, proxmoxMachineTemplate(tc, alloc, p), machineDeployment(tc, p))
+		out = append(out, proxmoxMachineTemplate(tc, net, p), machineDeployment(tc, p))
 	}
 	return out
 }
@@ -174,7 +316,7 @@ func kubeadmConfigTemplate(tc *caasv1alpha1.TenantCluster) *unstructured.Unstruc
 	})
 }
 
-func proxmoxMachineTemplate(tc *caasv1alpha1.TenantCluster, alloc caasv1alpha1.Allocation, p caasv1alpha1.WorkerPool) *unstructured.Unstructured {
+func proxmoxMachineTemplate(tc *caasv1alpha1.TenantCluster, net caasv1alpha1.TenantClusterNetworkSpec, p caasv1alpha1.WorkerPool) *unstructured.Unstructured {
 	return obj(gvInfra, "ProxmoxMachineTemplate", poolName(tc, p), ClusterNamespace(tc), map[string]any{
 		"template": map[string]any{
 			"spec": map[string]any{
@@ -188,7 +330,7 @@ func proxmoxMachineTemplate(tc *caasv1alpha1.TenantCluster, alloc caasv1alpha1.A
 					"default": map[string]any{
 						"bridge": "vmbr0",
 						"model":  "virtio",
-						"vlan":   int64(alloc.VLAN), // VLAN tag — without it the VM has no L2 path
+						"vlan":   int64(net.VLAN), // VLAN tag — without it the VM has no L2 path
 					},
 				},
 				"numCores":   int64(p.Cores),

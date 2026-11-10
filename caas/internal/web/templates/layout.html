@@ -1,0 +1,117 @@
+{{define "head"}}
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wdth,wght@75..100,400..700&display=swap">
+<style>
+  :root {
+    --paper: #EEF1F4; --panel: #FFFFFF; --ink: #1B2430; --ink-2: #4A5666; --ink-3: #747F8C;
+    --rule: #CDD5DE; --cobalt: #2B59C3;
+    --done: #2F7D5B; --active: #C98A12; --failed: #B3392F; --pending: #C3CCD5;
+    --chip-l: 0.93; --chip-c: 0.05; --chip-ink: 0.40; --tag-l: 0.62;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper: #141A21; --panel: #1A222B; --ink: #E4E9EF; --ink-2: #AEB8C3; --ink-3: #7D8995;
+      --rule: #2B3540; --cobalt: #6B92EC;
+      --done: #4FB386; --active: #E0A93A; --failed: #E5776B; --pending: #36424E;
+      --chip-l: 0.31; --chip-c: 0.06; --chip-ink: 0.88; --tag-l: 0.70;
+      color-scheme: dark;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--paper); color: var(--ink);
+    font: 15px/1.5 "Instrument Sans", ui-sans-serif, system-ui, sans-serif;
+    font-variant-numeric: tabular-nums;
+  }
+  a { color: inherit; }
+  :focus-visible { outline: 2px solid var(--cobalt); outline-offset: 2px; border-radius: 4px; }
+  h1, h2 { font-stretch: 82%; letter-spacing: -0.005em; }
+  h2 { font-size: 19px; font-weight: 650; margin: 0 0 14px; }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 0 24px 72px; }
+
+  /* masthead */
+  .mast { max-width: 1080px; margin: 0 auto; padding: 28px 24px 26px; display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; }
+  .brand { font-size: 30px; line-height: 1; font-weight: 700; font-stretch: 75%; text-decoration: none; letter-spacing: -0.01em; }
+  .tagline { color: var(--ink-3); font-size: 14px; }
+
+  /* controls */
+  .btn {
+    font: inherit; font-size: 14px; font-weight: 600; line-height: 1.2;
+    display: inline-flex; align-items: center; justify-content: center;
+    padding: 9px 16px; border-radius: 6px; border: 1px solid transparent;
+    cursor: pointer; text-decoration: none; white-space: nowrap;
+  }
+  .btn-primary { background: var(--cobalt); color: #fff; }
+  .btn-primary:hover { filter: brightness(1.08); }
+  .btn-quiet { background: transparent; border-color: var(--rule); color: var(--ink); }
+  .btn-quiet:hover { border-color: var(--ink-3); }
+  .btn-danger { background: transparent; color: var(--failed); border-color: color-mix(in oklab, var(--failed) 40%, transparent); }
+  .btn-danger:hover { background: var(--failed); color: #fff; }
+  .btn-ghost { background: transparent; color: var(--ink-3); }
+  .btn-ghost:hover { color: var(--failed); border-color: color-mix(in oklab, var(--failed) 40%, transparent); }
+  .btn-sm { font-size: 13px; padding: 5px 11px; }
+  .btn:disabled { opacity: 0.4; cursor: not-allowed; filter: none; }
+  input, select {
+    font: inherit; font-size: 15px; color: var(--ink); width: 100%; height: 40px;
+    background: var(--panel); border: 1px solid var(--rule); border-radius: 6px; padding: 0 10px;
+  }
+  select {
+    appearance: none; padding-right: 32px; cursor: pointer;
+    background-image: linear-gradient(45deg, transparent 50%, var(--ink-3) 50%), linear-gradient(-45deg, transparent 50%, var(--ink-3) 50%);
+    background-position: right 16px top 18px, right 11px top 18px; background-size: 5px 5px; background-repeat: no-repeat;
+  }
+  input:hover, select:hover { border-color: var(--ink-3); }
+
+  /* VLAN tag: the cluster's colour, derived from its VLAN */
+  .vlan {
+    display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+    font-size: 13px; font-weight: 650; padding: 2px 8px 2px 6px; border-radius: 4px;
+    background: oklch(var(--chip-l) var(--chip-c) var(--h, 230));
+    color: oklch(var(--chip-ink) 0.11 var(--h, 230));
+  }
+  .vlan::before { content: ""; width: 10px; height: 10px; border-radius: 2px; background: oklch(var(--tag-l) 0.14 var(--h, 230)); }
+  .vlan-none { background: transparent; color: var(--ink-3); padding-left: 0; }
+  .vlan-none::before { display: none; }
+
+  /* phase */
+  .phase { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; color: var(--ink-2); white-space: nowrap; }
+  .phase::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--pending); }
+  .phase-ready::before { background: var(--done); }
+  .phase-provisioning::before, .phase-allocating::before, .phase-pending::before { background: var(--active); }
+  .phase-failed::before { background: var(--failed); }
+  .phase-deleting::before { background: var(--ink-3); }
+  .owner { font-size: 12px; color: var(--ink-3); border: 1px solid var(--rule); border-radius: 4px; padding: 0 6px; }
+
+  /* provisioning track */
+  .track { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
+  .st { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .st-bar { height: 5px; border-radius: 3px; background: var(--pending); }
+  .st-name { font-size: 12px; font-weight: 500; color: var(--ink-3); }
+  .st-done .st-bar { background: var(--done); }
+  .st-done .st-name { color: var(--ink-2); }
+  .st-active .st-bar { background: var(--active); animation: working 1.6s ease-in-out infinite; }
+  .st-active .st-name { color: var(--ink); font-weight: 600; }
+  .st-failed .st-bar { background: var(--failed); }
+  .st-failed .st-name { color: var(--failed); font-weight: 600; }
+  .st-deleting .st-bar { background: repeating-linear-gradient(-45deg, var(--pending) 0 4px, transparent 4px 8px); }
+  .st-msg { font-size: 13px; color: var(--ink-3); overflow-wrap: anywhere; }
+  .st-msg::first-letter { text-transform: uppercase; }
+  @keyframes working { 50% { opacity: 0.4; } }
+  @media (prefers-reduced-motion: reduce) { .st-active .st-bar { animation: none; } }
+
+  @media (max-width: 760px) {
+    .wrap, .mast { padding-left: 16px; padding-right: 16px; }
+  }
+</style>
+{{end}}
+
+{{define "masthead"}}
+<header class="mast">
+  <a class="brand" href="/">caas</a>
+  <span class="tagline">Tenant Kubernetes clusters on the homelab</span>
+</header>
+{{end}}

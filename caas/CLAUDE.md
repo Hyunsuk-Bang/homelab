@@ -4,25 +4,34 @@ Self-service Kubernetes cluster-as-a-service. A k3s **management cluster** runs 
 (hosted control planes) + Cluster API; each tenant cluster's **workers are Proxmox VMs**.
 A single Go operator (controller-runtime) + embedded web UI launches/lists/deletes clusters.
 
-One `TenantCluster` CR → the operator allocates a VLAN, creates a per-cluster namespace,
-realizes the VLAN network (UniFi), renders the CAPI bundle (Kamaji CP + Proxmox workers),
-and installs the CNI. Delete reverses it all and frees the VLAN.
+One `TenantCluster` CR → the operator generates a cluster-scoped `TenantClusterNetwork`
+(VLAN + node subnet, allocated independently from `--network-*` config), which a second
+controller realizes on UniFi; then it creates a per-cluster namespace, renders the CAPI bundle
+(Kamaji CP + Proxmox workers), and installs the CNI (Cilium via a CAAPH `HelmChartProxy`,
+replacing kube-proxy) plus a ClusterResourceSet giving Cilium the network's LoadBalancer IP range
+(announced on the node VLAN via ARP).
+Delete reverses it all; the network (and its VLAN/subnet claim) goes last.
 
 ## Layout
-- `api/v1alpha1/` — CRDs (`TenantCluster`, `VLANPool`)
-- `internal/controller/` — the reconciler (orchestrates everything)
-- `internal/allocator/` — VLAN → subnet allocation
+- `api/v1alpha1/` — CRDs (`TenantCluster`, `TenantClusterNetwork`)
+- `internal/controller/` — the two reconcilers (TenantCluster orchestrates; TenantClusterNetwork owns UniFi)
+- `internal/allocator/` — VLAN + node subnet allocation (independent)
 - `internal/render/` — renders the CAPI object bundle
 - `internal/network/` — vendor-agnostic VLAN/firewall provider (UniFi + noop)
-- `internal/cni/` — installs Cilium into tenants
+- `internal/proxmox/` — discovers per-node worker templates by tag (`caas-k8s-v<version>`)
 - `internal/web/` — embedded launch/list/delete UI
 - `cmd/` — entrypoint + wiring
 - `config/deploy/caas.yaml` — self-contained in-cluster deployment
 
 ## Build & deploy
-`make build` / `make manifests`. Image is built via `Dockerfile.prebuilt` (copies the
-cross-compiled `manager` binary), imported into k3s containerd on k3s0 (no registry),
-deployed from `config/deploy/caas.yaml`. See that file's header for prereqs.
+`make build` / `make manifests`. Homelab: `docker buildx build --platform linux/amd64`, then
+`docker save` and `k3s ctr -n k8s.io images import` on all three k3s nodes (no registry push), then
+`helm upgrade caas charts/caas -f <current values> --set image.tag=<tag>` (apply `charts/caas/crds/`
+first — Helm doesn't upgrade CRDs).
+
+Worker images: `ansible/image-builder` builds once onto the `templates-nfs` storage (NFS on
+192.168.10.16) and publishes a tagged local copy to every Proxmox node; the operator discovers
+them by tag.
 
 ## Key facts
 - Runs against the homelab via `ssh -i ~/.ssh/ansible hbang@192.168.20.3` (k3s0).

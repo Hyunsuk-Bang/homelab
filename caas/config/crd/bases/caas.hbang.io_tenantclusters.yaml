@@ -83,14 +83,24 @@ spec:
               kubernetesVersion:
                 default: v1.34.3
                 type: string
+              network:
+                description: |-
+                  NetworkPin pins the VLAN and/or node subnet instead of allocating them. Only read when
+                  the network is first generated.
+                properties:
+                  nodeSubnet:
+                    type: string
+                  vlan:
+                    maximum: 4009
+                    minimum: 2
+                    type: integer
+                type: object
               poolRef:
-                description: PoolRef references the VLANPool to allocate from.
+                description: PoolRef is deprecated and ignored; kept so existing manifests
+                  still validate.
                 properties:
                   name:
-                    default: default
                     type: string
-                required:
-                - name
                 type: object
               sshAuthorizedKeys:
                 items:
@@ -147,13 +157,14 @@ spec:
             description: TenantClusterStatus is the observed state of a TenantCluster.
             properties:
               allocation:
-                description: |-
-                  Allocation is the network claim made for this cluster. VLAN is the only quantity
-                  allocated; the rest is derived from it (and from the VLANPool constants).
+                description: Allocation mirrors the TenantClusterNetwork spec for
+                  display.
                 properties:
                   gateway:
                     type: string
                   hostRange:
+                    type: string
+                  loadBalancerRange:
                     type: string
                   nodeSubnet:
                     type: string
@@ -231,6 +242,8 @@ spec:
                 description: |-
                   Namespace is the dedicated namespace the operator created for this cluster's
                   CAPI bundle, credentials and kubeconfig.
+                type: string
+              networkRef:
                 type: string
               observedWorkers:
                 description: ObservedWorkers summarises worker MachineDeployment rollout.

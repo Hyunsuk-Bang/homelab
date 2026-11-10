@@ -177,7 +177,8 @@
           --bootstrap kubeadm \
           --control-plane kamaji \
           --infrastructure proxmox \
-          --ipam in-cluster
+          --ipam in-cluster \
+          --addon helm
       register: clusterctl_init
       failed_when: clusterctl_init.rc != 0 and 'already installed' not in clusterctl_init.stderr
 

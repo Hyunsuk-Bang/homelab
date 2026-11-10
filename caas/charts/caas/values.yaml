@@ -34,8 +34,10 @@ web:
     type: NodePort
     port: 8090
     nodePort: 30090
-  nodeTemplates: "lab01=106,lab02=107,lab03=108"   # node=proxmoxTemplateID,...
-  kubernetesVersions: "v1.34.3"                     # comma-separated; each needs an image template
+  # Worker templates are discovered on Proxmox by tag (caas-k8s-<version>, one per node).
+  # Set nodeTemplates (node=templateID,...) to use a static list instead.
+  nodeTemplates: ""
+  kubernetesVersions: "v1.34.3"   # only used with nodeTemplates
 
 # Proxmox API credentials. Either set values here (a Secret is created) or point
 # existingSecret at a Secret with keys url/tokenID/tokenSecret.
@@ -44,6 +46,19 @@ proxmox:
   url: ""              # e.g. https://192.168.10.10:8006
   tokenID: ""          # e.g. root@pam!CAPI
   tokenSecret: ""
+
+# Tenant network allocation (VLAN and node subnet are allocated independently).
+network:
+  vlanRange: "30-33"               # with the noop provider these VLANs must already exist
+  nodeSupernet: "10.100.0.0/16"
+  subnetPrefix: 24
+  gatewayOffset: 1
+  hostRange: "10-199"              # offsets within each subnet: worker VM IPs
+  loadBalancerRange: "200-250"     # offsets: Cilium LoadBalancer IPs (ARP-announced); "none" disables
+  pods: "10.244.0.0/16"
+  services: "10.96.0.0/16"
+  dns: "8.8.8.8,1.1.1.1"
+  controlPlaneVIPPool: "172.17.0.0/16"
 
 # UniFi network provider (optional). If disabled or unconfigured, the operator uses the
 # noop provider (networks must be provisioned out-of-band). Either set values (a Secret is

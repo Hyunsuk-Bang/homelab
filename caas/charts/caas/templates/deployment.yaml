@@ -40,11 +40,23 @@ spec:
         - --leader-elect={{ .Values.leaderElect }}
         - --metrics-bind-address=0
         - --health-probe-bind-address=:8081
+        - --network-vlan-range={{ .Values.network.vlanRange }}
+        - --network-node-supernet={{ .Values.network.nodeSupernet }}
+        - --network-subnet-prefix={{ .Values.network.subnetPrefix }}
+        - --network-gateway-offset={{ .Values.network.gatewayOffset }}
+        - --network-host-range={{ .Values.network.hostRange }}
+        - --network-lb-range={{ .Values.network.loadBalancerRange | default "none" }}
+        - --network-pods={{ .Values.network.pods }}
+        - --network-services={{ .Values.network.services }}
+        - --network-dns={{ .Values.network.dns }}
+        - --network-cp-vip-pool={{ .Values.network.controlPlaneVIPPool }}
         {{- if .Values.web.enabled }}
         - --web-bind-address=:{{ .Values.web.service.port }}
         - --web-namespace={{ .Values.web.namespace }}
-        - --web-node-templates={{ .Values.web.nodeTemplates }}
-        - --web-kubernetes-versions={{ .Values.web.kubernetesVersions }}
+        {{- with .Values.web.nodeTemplates }}
+        - --web-node-templates={{ . }}
+        - --web-kubernetes-versions={{ $.Values.web.kubernetesVersions }}
+        {{- end }}
         {{- else }}
         - --web-bind-address=
         {{- end }}

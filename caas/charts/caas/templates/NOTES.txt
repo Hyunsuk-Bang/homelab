@@ -13,10 +13,11 @@ Web UI: {{ .Values.web.service.type }} on port {{ .Values.web.service.port }}
 {{- end }}
 {{- end }}
 
+Tenant networks: VLANs {{ .Values.network.vlanRange }}, node subnets /{{ .Values.network.subnetPrefix }} from {{ .Values.network.nodeSupernet }}
+
 Next:
-  1. Create a VLANPool (allocatable VLANs + subnet derivation):
-       kubectl apply -f https://.../config/samples/caas_v1alpha1_vlanpool.yaml
-  2. Launch a TenantCluster from the web UI, or:
-       kubectl apply -f config/samples/caas_v1alpha1_tenantcluster.yaml
+  Launch a TenantCluster from the web UI, or:
+    kubectl apply -f config/samples/caas_v1alpha1_tenantcluster.yaml
 
 Check status:  kubectl get tenantcluster -A
+Networks:      kubectl get tenantclusternetwork

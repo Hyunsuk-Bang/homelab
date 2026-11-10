@@ -1,84 +1,136 @@
 {{define "detail.html"}}<!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{{.Cluster.Name}} &mdash; caas</title>
+<title>{{.Cluster.Name}} · caas</title>
+{{if and (ne .Cluster.Status.Phase "Ready") .Cluster.Status.Phase}}<meta http-equiv="refresh" content="15">{{end}}
+{{template "head"}}
 <style>
-  :root { color-scheme: light dark; }
-  body { font-family: ui-sans-serif, system-ui, sans-serif; margin: 0; background: #0f1419; color: #e6e6e6; }
-  header { padding: 16px 24px; background: #15202b; border-bottom: 1px solid #2a3744; }
-  header h1 { margin: 0; font-size: 18px; }
-  main { padding: 24px; max-width: 900px; margin: 0 auto; }
-  h2 { font-size: 14px; color: #9ab; margin: 22px 0 8px; border-bottom: 1px solid #2a3744; padding-bottom: 4px; }
-  a { color: #6cb6ff; text-decoration: none; }
-  a:hover { text-decoration: underline; }
-  table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  td, th { text-align: left; padding: 6px 10px; border-bottom: 1px solid #1f2933; vertical-align: top; }
-  th { color: #8aa; width: 200px; font-weight: 600; }
-  code { background: #1c2531; padding: 1px 6px; border-radius: 4px; }
-  .pill { padding: 2px 8px; border-radius: 10px; font-size: 11px; font-weight: 600; }
-  .Ready, .True { background: #14391f; color: #6ee787; }
-  .Provisioning, .Allocating, .Deleting { background: #3a2f12; color: #f0c674; }
-  .Failed, .Pending, .False { background: #3a1414; color: #ff8a8a; }
-  .muted { color: #678; }
-  .btn { display: inline-block; background: #1f6feb; color: #fff; border-radius: 5px; padding: 6px 12px; font-size: 13px; }
-  .btn.danger { background: #b62324; border: 0; cursor: pointer; }
+  .back { font-size: 14px; color: var(--ink-3); text-decoration: none; }
+  .back:hover { color: var(--ink); }
+  .d-head { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin: 12px 0 6px; }
+  .d-head h1 { font-size: 44px; line-height: 1.05; font-weight: 700; font-stretch: 75%; margin: 0; overflow-wrap: anywhere; }
+  .d-sub { margin: 0 0 32px; font-size: 14px; color: var(--ink-3); }
+  .track-lg { gap: 12px; }
+  .track-lg .st-bar { height: 8px; border-radius: 4px; }
+  .track-lg .st-name { font-size: 16px; font-weight: 650; font-stretch: 85%; color: var(--ink); }
+  .track-lg .st-failed .st-name { color: var(--failed); }
+  .track-lg .st-pending .st-name { color: var(--ink-3); }
+
+  .d-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 48px; margin-top: 48px; }
+  .kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 9px 24px; margin: 0; font-size: 14px; }
+  .kv dt { color: var(--ink-3); }
+  .kv dd { margin: 0; overflow-wrap: anywhere; }
+  .lead { margin: -6px 0 16px; font-size: 14px; color: var(--ink-2); }
+  .hosts { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+  .host { border: 1px solid var(--rule); border-radius: 8px; padding: 12px 14px; background: var(--panel); }
+  .host-name { font-weight: 650; font-stretch: 85%; font-size: 16px; }
+  .vms { display: flex; flex-wrap: wrap; gap: 4px; min-height: 16px; margin: 10px 0; }
+  .vm { width: 16px; height: 16px; border-radius: 3px; background: oklch(var(--tag-l) 0.14 var(--h, 230)); }
+  .vms-none { font-size: 12px; color: var(--ink-3); line-height: 16px; }
+  .host-meta { font-size: 12px; color: var(--ink-3); }
+
+  .actions { margin-top: 48px; padding-top: 24px; border-top: 1px solid var(--rule); display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 24px; }
+  .act-group { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
+  .scale { display: flex; align-items: flex-end; gap: 10px; }
+  .scale label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; font-weight: 500; color: var(--ink-2); }
+  .scale input { width: 96px; }
+  .gitops-note { margin: 0; font-size: 14px; color: var(--ink-2); max-width: 60ch; }
+
+  details.raw { margin-top: 32px; font-size: 13px; color: var(--ink-2); }
+  details.raw summary { cursor: pointer; color: var(--ink-3); }
+  .raw table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+  .raw td { padding: 7px 12px 7px 0; border-bottom: 1px solid var(--rule); vertical-align: top; overflow-wrap: anywhere; }
+  .raw td:first-child { white-space: nowrap; color: var(--ink); }
+
+  @media (max-width: 760px) {
+    .d-head h1 { font-size: 34px; }
+    .track-lg { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); row-gap: 20px; }
+    .d-grid { grid-template-columns: minmax(0, 1fr); gap: 36px; }
+  }
 </style>
 </head>
 <body>
-<header><h1><a href="/">&larr;</a> &nbsp; {{.Cluster.Name}}
-  <span class="pill {{.Cluster.Status.Phase}}">{{if .Cluster.Status.Phase}}{{.Cluster.Status.Phase}}{{else}}-{{end}}</span></h1></header>
-<main>
-  {{with .Cluster}}
-  <h2>Networking</h2>
-  <table>
-    <tr><th>Namespace</th><td><code>{{if .Status.Namespace}}{{.Status.Namespace}}{{else}}-{{end}}</code></td></tr>
-    <tr><th>VLAN</th><td>{{if .Status.Allocation.VLAN}}{{.Status.Allocation.VLAN}}{{else}}<span class="muted">not allocated</span>{{end}}</td></tr>
-    <tr><th>Node subnet</th><td><code>{{.Status.Allocation.NodeSubnet}}</code></td></tr>
-    <tr><th>Gateway</th><td><code>{{.Status.Allocation.Gateway}}</code> <span class="muted">(SVI on the switch)</span></td></tr>
-    <tr><th>Host range</th><td><code>{{.Status.Allocation.HostRange}}</code></td></tr>
-    <tr><th>Pod / Service CIDR</th><td><code>{{.Status.Allocation.PodCIDR}}</code> / <code>{{.Status.Allocation.ServiceCIDR}}</code></td></tr>
-    <tr><th>Control-plane endpoint</th><td><code>{{if .Status.ControlPlaneEndpoint}}{{.Status.ControlPlaneEndpoint}}{{else}}-{{end}}</code></td></tr>
-  </table>
+{{template "masthead"}}
+{{with .Cluster}}
+<main class="wrap" style="--h: {{vlanHue .Status.Allocation.VLAN}}">
+  <a class="back" href="/">All clusters</a>
+  <div class="d-head">
+    <h1>{{.Name}}</h1>
+    <span class="phase phase-{{phase .}}">{{if .Status.Phase}}{{.Status.Phase}}{{else}}Pending{{end}}</span>
+    {{if .Status.Allocation.VLAN}}<span class="vlan">VLAN {{.Status.Allocation.VLAN}}</span>{{end}}
+  </div>
+  <p class="d-sub">Kubernetes {{.Spec.KubernetesVersion}}, created {{age .CreationTimestamp}} ago{{if uiManaged .}} from this page{{else}} from git{{end}}.</p>
 
-  <h2>Workers</h2>
-  <table>
-    <tr><th>Ready / desired</th><td>{{.Status.ObservedWorkers.Ready}} / {{.Status.ObservedWorkers.Desired}}</td></tr>
-    {{range .Spec.Workers}}<tr><th>{{.Name}}</th><td>node <code>{{.SourceNode}}</code>, template {{.TemplateID}}, replicas {{.Replicas}}, {{.Cores}}c / {{.MemoryMiB}}MiB / {{.DiskGiB}}GiB</td></tr>{{end}}
-  </table>
-
-  <h2>Conditions</h2>
-  <table>
-    {{range .Status.Conditions}}
-    <tr><th>{{.Type}}</th><td><span class="pill {{.Status}}">{{.Status}}</span> <span class="muted">{{.Reason}}{{if .Message}} &mdash; {{.Message}}{{end}}</span></td></tr>
+  <ol class="track track-lg" aria-label="Provisioning steps">
+    {{range stages .}}
+    <li class="st st-{{.State}}">
+      <span class="st-bar"></span>
+      <span class="st-name">{{.Name}}</span>
+      <span class="st-msg">{{.Message}}</span>
+    </li>
     {{end}}
-  </table>
-  {{end}}
+  </ol>
 
-  <h2>Actions</h2>
-  {{if uiManaged .Cluster}}
-  <p>
-    <form style="display:inline" method="post" action="/clusters/{{.Cluster.Namespace}}/{{.Cluster.Name}}/scale">
-      <label style="color:#9ab;font-size:13px">Workers
-        <input name="workers" type="number" min="1" value="{{.DesiredWorkers}}" style="width:64px;background:#0f1419;color:#e6e6e6;border:1px solid #2a3744;border-radius:5px;padding:5px 6px">
-      </label>
-      <button class="btn" type="submit">Scale</button>
+  <div class="d-grid">
+    <section aria-labelledby="net-title">
+      <h2 id="net-title">Network</h2>
+      {{with .Status.Allocation}}
+      <dl class="kv">
+        <dt>VLAN</dt><dd>{{if .VLAN}}{{.VLAN}}{{else}}Not allocated yet{{end}}</dd>
+        <dt>Node subnet</dt><dd>{{or .NodeSubnet "–"}}</dd>
+        <dt>Gateway</dt><dd>{{or .Gateway "–"}} on the UniFi gateway</dd>
+        <dt>Worker IPs</dt><dd>{{or .HostRange "–"}}</dd>
+        <dt>LoadBalancer IPs</dt><dd>{{or .LoadBalancerRange "None"}}</dd>
+        <dt>Pods</dt><dd>{{or .PodCIDR "–"}}</dd>
+        <dt>Services</dt><dd>{{or .ServiceCIDR "–"}}</dd>
+      {{end}}
+        <dt>API endpoint</dt><dd>{{or .Status.ControlPlaneEndpoint "Not assigned yet"}}</dd>
+        <dt>Namespace</dt><dd>{{or .Status.Namespace "–"}}</dd>
+      </dl>
+    </section>
+
+    <section aria-labelledby="workers-title">
+      <h2 id="workers-title">Workers</h2>
+      <p class="lead">{{.Status.ObservedWorkers.Ready}} of {{.Status.ObservedWorkers.Desired}} ready, spread over the Proxmox hosts below.</p>
+      <div class="hosts">
+        {{range .Spec.Workers}}
+        <div class="host">
+          <div class="host-name">{{.SourceNode}}</div>
+          <div class="vms" aria-label="{{.Replicas}} VMs">
+            {{if .Replicas}}{{range .Replicas}}<span class="vm"></span>{{end}}{{else}}<span class="vms-none">No VMs</span>{{end}}
+          </div>
+          <div class="host-meta">{{.Cores}} vCPU, {{gib .MemoryMiB}} GiB RAM, {{.DiskGiB}} GiB disk<br>Template {{.TemplateID}}</div>
+        </div>
+        {{end}}
+      </div>
+    </section>
+  </div>
+
+  <div class="actions">
+    {{if uiManaged .}}
+    <div class="act-group">
+      <form class="scale" method="post" action="/clusters/{{.Namespace}}/{{.Name}}/scale">
+        <label>Workers <input name="workers" type="number" min="1" max="60" value="{{$.DesiredWorkers}}"></label>
+        <button class="btn btn-quiet" type="submit">Scale</button>
+      </form>
+      <a class="btn btn-primary" href="/clusters/{{.Namespace}}/{{.Name}}/kubeconfig">Download kubeconfig</a>
+    </div>
+    <form method="post" action="/clusters/{{.Namespace}}/{{.Name}}/delete" onsubmit="return confirm('Delete {{.Name}}? Its VMs and network are destroyed.')">
+      <button class="btn btn-danger" type="submit">Delete cluster</button>
     </form>
-    <span class="muted">spread across the Proxmox nodes automatically</span>
-  </p>
-  <p>
-    <a class="btn" href="/clusters/{{.Cluster.Namespace}}/{{.Cluster.Name}}/kubeconfig">Download kubeconfig</a>
-    &nbsp;
-    <form style="display:inline" method="post" action="/clusters/{{.Cluster.Namespace}}/{{.Cluster.Name}}/delete" onsubmit="return confirm('Delete {{.Cluster.Name}}? This destroys its VMs.')">
-      <button class="btn danger" type="submit">Delete cluster</button>
-    </form>
-  </p>
-  {{else}}
-  <p class="muted">This cluster is <strong>managed by GitOps</strong> &mdash; scale and delete are
-    disabled here. Change it in its source (git). The kubeconfig is still available:</p>
-  <p><a class="btn" href="/clusters/{{.Cluster.Namespace}}/{{.Cluster.Name}}/kubeconfig">Download kubeconfig</a></p>
-  {{end}}
+    {{else}}
+    <p class="gitops-note">This cluster was created from git, so scaling and deleting happen there. You can still download its kubeconfig.</p>
+    <a class="btn btn-primary" href="/clusters/{{.Namespace}}/{{.Name}}/kubeconfig">Download kubeconfig</a>
+    {{end}}
+  </div>
+
+  <details class="raw">
+    <summary>All conditions</summary>
+    <table>
+      {{range .Status.Conditions}}<tr><td>{{.Type}}</td><td>{{.Status}}</td><td>{{.Reason}}</td><td>{{.Message}}</td></tr>{{end}}
+    </table>
+  </details>
 </main>
+{{end}}
 </body>
 </html>{{end}}

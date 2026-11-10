@@ -20,10 +20,9 @@ resources:
   version: v1alpha1
 - api:
     crdVersion: v1
-    namespaced: true
   domain: hbang.io
   group: caas
-  kind: VLANPool
+  kind: TenantClusterNetwork
   path: github.com/hbang/kamaji-caas/api/v1alpha1
   version: v1alpha1
 version: "3"

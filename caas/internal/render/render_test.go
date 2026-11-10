@@ -1,0 +1,202 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License").
+*/
+
+package render
+
+import (
+	"strings"
+	"testing"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	caasv1alpha1 "github.com/hbang/caas/api/v1alpha1"
+)
+
+func TestWorkersWiring(t *testing.T) {
+	tc := &caasv1alpha1.TenantCluster{}
+	tc.Name = "demo"
+	tc.Spec.Workers = []caasv1alpha1.WorkerPool{
+		{Name: "lab01"},
+		{Name: "lab02"},
+	}
+
+	objs := Workers(tc, caasv1alpha1.TenantClusterNetworkSpec{})
+
+	var kct int
+	for _, o := range objs {
+		switch o.GetKind() {
+		case "KubeadmConfigTemplate":
+			kct++
+			if o.GetName() != "demo-worker" {
+				t.Errorf("KubeadmConfigTemplate name = %q, want demo-worker", o.GetName())
+			}
+		case "MachineDeployment":
+			ref, _, _ := unstructuredNested(o.Object, "spec", "template", "spec", "bootstrap", "configRef")
+			if ref["name"] != "demo-worker" {
+				t.Errorf("MachineDeployment %s configRef = %v, want demo-worker", o.GetName(), ref["name"])
+			}
+		}
+	}
+	if kct != 1 {
+		t.Errorf("expected exactly one shared KubeadmConfigTemplate, got %d", kct)
+	}
+}
+
+func unstructuredNested(m map[string]any, keys ...string) (map[string]any, bool, error) {
+	cur := m
+	for _, k := range keys {
+		next, ok := cur[k].(map[string]any)
+		if !ok {
+			return nil, false, nil
+		}
+		cur = next
+	}
+	return cur, true, nil
+}
+
+func TestClusterLabels(t *testing.T) {
+	tc := &caasv1alpha1.TenantCluster{}
+	tc.Name = "demo"
+	tc.Labels = map[string]string{
+		"env":                          "dev",
+		"app.kubernetes.io/instance":   "tenants",
+		caasv1alpha1.LabelManagedBy:    caasv1alpha1.ManagedByUI,
+		"argocd.argoproj.io/something": "x",
+	}
+	got := Cluster(tc, caasv1alpha1.TenantClusterNetworkSpec{}).GetLabels()
+	want := map[string]string{"env": "dev", caasv1alpha1.LabelCluster: "demo"}
+	if len(got) != len(want) {
+		t.Fatalf("Cluster labels = %v; want %v", got, want)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("Cluster label %q = %q; want %q", k, got[k], v)
+		}
+	}
+}
+
+func TestCNISelectsOnlyItsCluster(t *testing.T) {
+	tc := &caasv1alpha1.TenantCluster{}
+	tc.Name = "demo"
+	hcp := CNI(tc, caasv1alpha1.TenantClusterNetworkSpec{Pods: "10.244.0.0/16"}, "172.17.0.5", 6443)
+
+	if hcp.GetNamespace() != ClusterNamespace(tc) || hcp.GetName() != CNIName(tc) {
+		t.Errorf("HelmChartProxy = %s/%s", hcp.GetNamespace(), hcp.GetName())
+	}
+	sel, _, _ := unstructured.NestedStringMap(hcp.Object, "spec", "clusterSelector", "matchLabels")
+	if len(sel) != 1 || sel[caasv1alpha1.LabelCluster] != "demo" {
+		t.Errorf("clusterSelector = %v; want only %s=demo", sel, caasv1alpha1.LabelCluster)
+	}
+	if Cluster(tc, caasv1alpha1.TenantClusterNetworkSpec{}).GetLabels()[caasv1alpha1.LabelCluster] != "demo" {
+		t.Error("Cluster doesn't carry the label the HelmChartProxy selects on")
+	}
+	vals, _, _ := unstructured.NestedString(hcp.Object, "spec", "valuesTemplate")
+	if !strings.Contains(vals, `"10.244.0.0/16"`) {
+		t.Errorf("valuesTemplate missing pod CIDR:\n%s", vals)
+	}
+}
+
+func TestNetworkFieldsFromTenantClusterNetwork(t *testing.T) {
+	tc := &caasv1alpha1.TenantCluster{}
+	tc.Name = "demo"
+	tc.Spec.Workers = []caasv1alpha1.WorkerPool{{Name: "lab01"}}
+	net := caasv1alpha1.TenantClusterNetworkSpec{
+		VLAN: 300, NodeSubnet: "10.100.4.0/23", Gateway: "10.100.4.1",
+		HostRange: caasv1alpha1.IPRange{Start: "10.100.4.10", End: "10.100.5.200"},
+		DNS:       []string{"9.9.9.9"},
+	}
+
+	pc := InfraCluster(tc, net, "172.17.0.5", 6443)
+	ipv4, _, _ := unstructured.NestedMap(pc.Object, "spec", "ipv4Config")
+	if ipv4["gateway"] != "10.100.4.1" || ipv4["prefix"] != int64(23) {
+		t.Errorf("ipv4Config = %v", ipv4)
+	}
+	if addrs, _ := ipv4["addresses"].([]any); len(addrs) != 1 || addrs[0] != "10.100.4.10-10.100.5.200" {
+		t.Errorf("addresses = %v", ipv4["addresses"])
+	}
+	if dns, _, _ := unstructured.NestedStringSlice(pc.Object, "spec", "dnsServers"); len(dns) != 1 || dns[0] != "9.9.9.9" {
+		t.Errorf("dnsServers = %v", dns)
+	}
+
+	for _, o := range Workers(tc, net) {
+		if o.GetKind() != "ProxmoxMachineTemplate" {
+			continue
+		}
+		vlan, _, _ := unstructured.NestedInt64(o.Object, "spec", "template", "spec", "network", "default", "vlan")
+		if vlan != 300 {
+			t.Errorf("worker NIC vlan = %d, want 300", vlan)
+		}
+	}
+}
+
+func TestCiliumReplacesKubeProxy(t *testing.T) {
+	tc := &caasv1alpha1.TenantCluster{}
+	tc.Name = "demo"
+	tc.Spec.CNI.Type = "cilium"
+
+	addons, _, _ := unstructured.NestedMap(ControlPlane(tc).Object, "spec", "addons")
+	if _, ok := addons["kubeProxy"]; ok {
+		t.Errorf("kubeProxy addon rendered alongside Cilium: %v", addons)
+	}
+	if _, ok := addons["coreDNS"]; !ok {
+		t.Errorf("coreDNS addon missing: %v", addons)
+	}
+
+	vals, _, _ := unstructured.NestedString(CNI(tc, caasv1alpha1.TenantClusterNetworkSpec{Pods: "10.244.0.0/16"}, "172.17.0.5", 6443).Object, "spec", "valuesTemplate")
+	for _, want := range []string{"kubeProxyReplacement: true", `k8sServiceHost: "172.17.0.5"`, "k8sServicePort: 6443", "l2announcements:\n  enabled: true"} {
+		if !strings.Contains(vals, want) {
+			t.Errorf("valuesTemplate missing %q:\n%s", want, vals)
+		}
+	}
+
+	tc.Spec.CNI.Type = "none"
+	addons, _, _ = unstructured.NestedMap(ControlPlane(tc).Object, "spec", "addons")
+	if _, ok := addons["kubeProxy"]; !ok {
+		t.Errorf("kubeProxy addon missing without a CNI: %v", addons)
+	}
+}
+
+func TestLoadBalancer(t *testing.T) {
+	tc := &caasv1alpha1.TenantCluster{}
+	tc.Name = "demo"
+	net := caasv1alpha1.TenantClusterNetworkSpec{
+		LoadBalancerRange: &caasv1alpha1.IPRange{Start: "10.100.0.200", End: "10.100.0.250"},
+	}
+
+	objs := LoadBalancer(tc, net)
+	if len(objs) != 2 || objs[0].GetKind() != "ConfigMap" || objs[1].GetKind() != "ClusterResourceSet" {
+		t.Fatalf("LoadBalancer objects = %v", objs)
+	}
+	cm, crs := objs[0], objs[1]
+	if cm.GetNamespace() != "demo" || crs.GetNamespace() != "demo" {
+		t.Errorf("namespaces = %s, %s", cm.GetNamespace(), crs.GetNamespace())
+	}
+	data, _, _ := unstructured.NestedString(cm.Object, "data", "cilium-lb.yaml")
+	for _, want := range []string{"kind: CiliumLoadBalancerIPPool", `start: "10.100.0.200"`, `stop: "10.100.0.250"`, "kind: CiliumL2AnnouncementPolicy", "loadBalancerIPs: true"} {
+		if !strings.Contains(data, want) {
+			t.Errorf("ConfigMap missing %q:\n%s", want, data)
+		}
+	}
+	sel, _, _ := unstructured.NestedStringMap(crs.Object, "spec", "clusterSelector", "matchLabels")
+	if len(sel) != 1 || sel[caasv1alpha1.LabelCluster] != "demo" {
+		t.Errorf("clusterSelector = %v", sel)
+	}
+	res, _, _ := unstructured.NestedSlice(crs.Object, "spec", "resources")
+	if len(res) != 1 || res[0].(map[string]any)["name"] != cm.GetName() {
+		t.Errorf("resources = %v; want the ConfigMap %s", res, cm.GetName())
+	}
+	if strat, _, _ := unstructured.NestedString(crs.Object, "spec", "strategy"); strat != "Reconcile" {
+		t.Errorf("strategy = %q", strat)
+	}
+
+	if LoadBalancer(tc, caasv1alpha1.TenantClusterNetworkSpec{}) != nil {
+		t.Error("objects rendered without an LB range")
+	}
+	tc.Spec.CNI.Type = "none"
+	if LoadBalancer(tc, net) != nil {
+		t.Error("objects rendered without Cilium")
+	}
+}

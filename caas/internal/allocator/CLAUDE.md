@@ -1,17 +1,21 @@
 # internal/allocator
 
-VLAN allocation. The **VLAN is the only thing allocated** — everything else (node subnet,
-gateway, host range) is a pure function of it: `<base>.<vlan>.0.0/<prefix>` (e.g. VLAN 30 →
-`10.30.0.0/24`, gateway `10.30.0.1`). Pod/service CIDRs are constants reused across tenants
-(safe because tenant VLANs aren't routed together).
+Builds `TenantClusterNetworkSpec`s. **VLAN and node subnet are allocated independently**:
+the VLAN is the lowest free id in `[VLANStart, VLANEnd]`; the subnet is the lowest free
+`/SubnetPrefix` block of `NodeSupernet` (nothing is derived from the VLAN id, so any VLAN
+2–4009 works and tenants stay inside one declared block). Gateway, host range (worker VM IPs,
+default 10–199) and load-balancer range (Cilium LB IPs, default 200–250; `LBStart/LBEnd` 0
+disables it) are offsets from the subnet base and must not overlap. "Used" = the existing `TenantClusterNetwork`s, so the CRD is the single
+record of allocations.
 
-`Allocate(pool, used)` picks the lowest free VLAN in the pool range and calls `Derive`.
-`used` comes from the live `TenantCluster` list (`UsedVLANs`). Collision-freedom therefore
-reduces to "never hand out the same VLAN twice" — guaranteed by the controller's single
-writer + `MaxConcurrentReconciles=1`. Pure functions, no client — trivially unit-testable.
+- `Config` (+ `Validate`) — operator config from `--network-*` flags. Rejects a supernet that
+  overlaps pods/services/control-plane VIP pool, offsets that don't fit, etc.
+- `Allocate(cfg, ref, pin, existing)` — honours `TenantCluster.spec.network` pins (validated:
+  unique, a network address, offsets fit, no reserved overlap; may lie outside the ranges).
+- `FromLegacy` — converts a pre-TenantClusterNetwork cluster's `status.allocation` verbatim
+  (keeps `10.<vlan>.0.0/24` clusters on their addresses).
+- `ValidateSpec` / `Conflict` — used by the network controller (per-object sanity and
+  cross-object VLAN/subnet collisions).
 
-`Allocate` also **skips VLANs whose node subnet would overlap the pod/service CIDR**
-(`NodeSubnetCollides`): since the node subnet is `10.<vlan>.0.0/24` and pods/services live
-in the same `10.0.0.0/8`, VLAN 244 (vs `10.244.0.0/16`) and VLAN 96 (vs `10.96.0.0/16`)
-would collide with their own cluster's pod/service space. Overlap is computed generically
-(`netip.Prefix.Overlaps`), so it tracks whatever CIDRs the pool actually sets.
+Race-freedom: TenantCluster reconciles are serialized (`MaxConcurrentReconciles=1`) and the
+controller lists existing networks through the uncached API reader. Pure functions, no client.

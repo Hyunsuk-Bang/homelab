@@ -12,38 +12,37 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"net/url"
+	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
-// UnifiConfig is the constructor input for the UniFi provider. Secrets come from
-// the operator's environment/Secret, never from the Provider interface.
 type UnifiConfig struct {
-	URL    string // e.g. https://192.168.20.1
-	APIKey string // X-API-KEY
-	Site   string // e.g. default
-	// InsecureSkipVerify accepts the controller's self-signed cert (typical for a
-	// homelab UDM).
+	URL    string
+	APIKey string
+	// Site is a site UUID or a legacy site name ("default"), resolved to its UUID on first use.
+	Site               string
 	InsecureSkipVerify bool
 }
 
-// Unifi realizes tenant networks on a UniFi controller via the legacy networkconf
-// REST API (authenticated with an API key). It currently provisions the VLAN
-// network only; firewall/isolation is a TODO (see EnsureNetwork) — the controller's
-// integration API exposes no firewall endpoints, so isolation will be added later
-// against the zone-based or legacy firewall API.
-type Unifi struct {
+// UnifiClient manages tenant networks via the UniFi Network Integration API.
+type UnifiClient struct {
 	cfg  UnifiConfig
 	http *http.Client
+
+	siteMu sync.Mutex
+	siteID string
 }
 
-// NewUnifi builds a UniFi provider.
-func NewUnifi(cfg UnifiConfig) *Unifi {
-	return &Unifi{
+func NewUnifi(cfg UnifiConfig) *UnifiClient {
+	return &UnifiClient{
 		cfg: cfg,
 		http: &http.Client{
 			Timeout: 15 * time.Second,
@@ -54,153 +53,280 @@ func NewUnifi(cfg UnifiConfig) *Unifi {
 	}
 }
 
-func (u *Unifi) Name() string { return "unifi" }
+func (u *UnifiClient) Name() string { return "unifi" }
 
-// networkName is the deterministic, canonical name for a tenant's network.
-func networkName(vlan int) string { return fmt.Sprintf("caas-vlan-%d", vlan) }
+// Networks named with legacyNamePrefix (older operator versions) are adopted and renamed.
+const (
+	ownerPrefix      = "caas-hbang"
+	legacyNamePrefix = "caas-vlan-"
+)
 
-// ownerPrefix marks networks the operator may manage. Any "caas"-named network on
-// a managed VLAN is adopted (and renamed to the canonical form), so manually
-// pre-created networks like "caas30" convert cleanly. Networks without this prefix
-// are never touched.
-const ownerPrefix = "caas"
+func networkName(vlan int) string { return fmt.Sprintf("%s-vlan-%d", ownerPrefix, vlan) }
 
-// unifiNetwork is the subset of the networkconf object we read/write.
-type unifiNetwork struct {
-	ID           string `json:"_id,omitempty"`
-	Name         string `json:"name"`
-	Purpose      string `json:"purpose"`
-	Networkgroup string `json:"networkgroup"`
-	VLANEnabled  bool   `json:"vlan_enabled"`
-	VLAN         int    `json:"vlan"`
-	IPSubnet     string `json:"ip_subnet"` // "<gateway>/<prefix>"
-	DHCPEnabled  bool   `json:"dhcpd_enabled"`
+func ownedName(name string) bool {
+	return strings.HasPrefix(name, ownerPrefix) || strings.HasPrefix(name, legacyNamePrefix)
 }
 
-// EnsureNetwork converges the tenant VLAN network to spec (create or update).
-func (u *Unifi) EnsureNetwork(ctx context.Context, spec Spec) (Status, error) {
+const (
+	managementGateway = "GATEWAY"
+	originUserDefined = "USER_DEFINED"
+)
+
+type UnifiNetwork struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Management string `json:"management"`
+	Enabled    bool   `json:"enabled"`
+	VLANID     int    `json:"vlanId"`
+	Default    bool   `json:"default"`
+	Metadata   struct {
+		Origin string `json:"origin"`
+	} `json:"metadata"`
+	InternetAccessEnabled bool             `json:"internetAccessEnabled"`
+	IsolationEnabled      bool             `json:"isolationEnabled"`
+	CellularBackupEnabled bool             `json:"cellularBackupEnabled"`
+	MDNSForwardingEnabled bool             `json:"mdnsForwardingEnabled"`
+	IPv4Config            *UnifiIpv4Config `json:"ipv4Configuration,omitempty"`
+}
+
+type UnifiCreateRequest struct {
+	Management            string           `json:"management"`
+	Name                  string           `json:"name"`
+	Enabled               bool             `json:"enabled"`
+	VLANID                int              `json:"vlanId"`
+	IPv4Config            *UnifiIpv4Config `json:"ipv4Configuration,omitempty"`
+	InternetAccessEnabled bool             `json:"internetAccessEnabled"`
+	IsolationEnabled      bool             `json:"isolationEnabled"`
+	// The API rejects creates that omit these, so they are always sent.
+	CellularBackupEnabled bool `json:"cellularBackupEnabled"`
+	MDNSForwardingEnabled bool `json:"mdnsForwardingEnabled"`
+}
+
+type UnifiIpv4Config struct {
+	HostIPAddress    string `json:"hostIpAddress"`
+	PrefixLength     int    `json:"prefixLength"`
+	AutoScaleEnabled bool   `json:"autoScaleEnabled"`
+	// Opaque: we never run DHCP (capmox assigns static IPs), so it is only ever omitted.
+	DHCPConfiguration json.RawMessage `json:"dhcpConfiguration,omitempty"`
+}
+
+func (u *UnifiClient) EnsureNetwork(ctx context.Context, spec Spec) (Status, error) {
 	log := logf.FromContext(ctx)
-	if len(spec.Isolation.AllowInternal) > 0 || spec.Isolation.AllowInternet {
-		// Firewall not implemented yet; make the gap explicit rather than silently
-		// pretending the tenant is isolated.
+	if len(spec.Isolation.AllowInternal) > 0 {
+		// TODO: firewall; the Integration API network endpoints don't cover it.
 		log.Info("unifi: isolation/firewall not yet implemented — VLAN provides L2 separation only",
 			"cluster", spec.ClusterID, "vlan", spec.VLAN)
 	}
 
+	if spec.VLAN < 2 || spec.VLAN > 4009 {
+		return Status{}, fmt.Errorf("vlan %d out of range for UniFi (2-4009)", spec.VLAN)
+	}
 	prefix, err := prefixOf(spec.Subnet)
 	if err != nil {
 		return Status{}, err
 	}
-	desired := unifiNetwork{
-		Name:         networkName(spec.VLAN),
-		Purpose:      "corporate",
-		Networkgroup: "LAN",
-		VLANEnabled:  true,
-		VLAN:         spec.VLAN,
-		IPSubnet:     fmt.Sprintf("%s/%d", spec.Gateway, prefix),
-		DHCPEnabled:  false, // capmox assigns static IPs in ManagedRange
+	desired := UnifiCreateRequest{
+		Management: managementGateway,
+		Name:       networkName(spec.VLAN),
+		Enabled:    true,
+		VLANID:     spec.VLAN,
+		IPv4Config: &UnifiIpv4Config{
+			HostIPAddress: spec.Gateway,
+			PrefixLength:  prefix,
+		},
+		InternetAccessEnabled: spec.Isolation.AllowInternet,
+		IsolationEnabled:      false, // would also block the tenant → control-plane path
 	}
 
-	existing, err := u.findByVLAN(ctx, spec.VLAN)
+	siteID, err := u.site(ctx)
 	if err != nil {
 		return Status{}, err
 	}
-	if existing != nil && !strings.HasPrefix(existing.Name, ownerPrefix) {
+	existing, err := u.findByVLAN(ctx, siteID, spec.VLAN)
+	if err != nil {
+		return Status{}, err
+	}
+	if existing != nil && !ownedName(existing.Name) {
 		return Status{}, fmt.Errorf("VLAN %d already used by unmanaged UniFi network %q", spec.VLAN, existing.Name)
 	}
 
 	if existing == nil {
-		created, err := u.do(ctx, http.MethodPost, "/rest/networkconf", desired)
-		if err != nil {
+		var created UnifiNetwork
+		if err := u.request(ctx, http.MethodPost, sitePath(siteID, "networks"), desired, &created); err != nil {
 			return Status{}, fmt.Errorf("create network: %w", err)
 		}
-		log.Info("unifi: created network", "vlan", spec.VLAN, "name", desired.Name)
-		return Status{Ready: true, Message: "network created (no firewall)", ResourceRefs: map[string]string{"networkId": created}}, nil
+		log.Info("unifi: created network", "vlan", spec.VLAN, "name", desired.Name, "id", created.ID)
+		return Status{Ready: true, Message: "network created (no firewall)", ResourceRefs: map[string]string{"networkId": created.ID}}, nil
 	}
 
-	desired.ID = existing.ID
-	if *existing != desired {
-		if _, err := u.do(ctx, http.MethodPut, "/rest/networkconf/"+existing.ID, desired); err != nil {
+	// List entries are overviews without the configuration.
+	var current UnifiNetwork
+	if err := u.request(ctx, http.MethodGet, sitePath(siteID, "networks", existing.ID), nil, &current); err != nil {
+		return Status{}, fmt.Errorf("get network %s: %w", existing.ID, err)
+	}
+	if !matches(&current, &desired) {
+		if err := u.request(ctx, http.MethodPut, sitePath(siteID, "networks", existing.ID), desired, nil); err != nil {
 			return Status{}, fmt.Errorf("update network: %w", err)
 		}
-		log.Info("unifi: updated network", "vlan", spec.VLAN, "name", desired.Name)
+		log.Info("unifi: updated network", "vlan", spec.VLAN, "name", desired.Name, "id", existing.ID)
 	}
 	return Status{Ready: true, Message: "network present (no firewall)", ResourceRefs: map[string]string{"networkId": existing.ID}}, nil
 }
 
-// DeleteNetwork removes the tenant's VLAN network (only if it's one we created).
-func (u *Unifi) DeleteNetwork(ctx context.Context, ref Ref) error {
-	existing, err := u.findByVLAN(ctx, ref.VLAN)
+func matches(cur *UnifiNetwork, want *UnifiCreateRequest) bool {
+	if cur.Name != want.Name || cur.Management != want.Management || cur.Enabled != want.Enabled ||
+		cur.VLANID != want.VLANID || cur.InternetAccessEnabled != want.InternetAccessEnabled ||
+		cur.IsolationEnabled != want.IsolationEnabled || cur.CellularBackupEnabled != want.CellularBackupEnabled ||
+		cur.MDNSForwardingEnabled != want.MDNSForwardingEnabled {
+		return false
+	}
+	c, w := cur.IPv4Config, want.IPv4Config
+	if c == nil || w == nil {
+		return c == w
+	}
+	return c.HostIPAddress == w.HostIPAddress && c.PrefixLength == w.PrefixLength &&
+		c.AutoScaleEnabled == w.AutoScaleEnabled && isAbsent(c.DHCPConfiguration) == isAbsent(w.DHCPConfiguration)
+}
+
+func isAbsent(raw json.RawMessage) bool {
+	s := strings.TrimSpace(string(raw))
+	return s == "" || s == "null"
+}
+
+func (u *UnifiClient) DeleteNetwork(ctx context.Context, ref Ref) error {
+	siteID, err := u.site(ctx)
 	if err != nil {
 		return err
 	}
-	if existing == nil || !strings.HasPrefix(existing.Name, ownerPrefix) {
-		return nil // nothing of ours to delete
+	existing, err := u.findByVLAN(ctx, siteID, ref.VLAN)
+	if err != nil {
+		return err
 	}
-	if _, err := u.do(ctx, http.MethodDelete, "/rest/networkconf/"+existing.ID, nil); err != nil {
+	if existing == nil || !ownedName(existing.Name) {
+		return nil
+	}
+	err = u.request(ctx, http.MethodDelete, sitePath(siteID, "networks", existing.ID), nil, nil)
+	if err != nil && !isNotFound(err) {
 		return fmt.Errorf("delete network: %w", err)
 	}
-	logf.FromContext(ctx).Info("unifi: deleted network", "vlan", ref.VLAN, "name", existing.Name)
+	logf.FromContext(ctx).Info("unifi: deleted network", "vlan", ref.VLAN, "name", existing.Name, "id", existing.ID)
 	return nil
 }
 
-// findByVLAN returns the networkconf with the given VLAN id, or nil if none.
-func (u *Unifi) findByVLAN(ctx context.Context, vlan int) (*unifiNetwork, error) {
-	body, err := u.get(ctx, "/rest/networkconf")
+func (u *UnifiClient) findByVLAN(ctx context.Context, siteID string, vlan int) (*UnifiNetwork, error) {
+	nets, err := listAll[UnifiNetwork](ctx, u, sitePath(siteID, "networks"))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("list networks: %w", err)
 	}
-	var resp struct {
-		Data []unifiNetwork `json:"data"`
-	}
-	if err := json.Unmarshal(body, &resp); err != nil {
-		return nil, fmt.Errorf("decode networkconf: %w", err)
-	}
-	for i := range resp.Data {
-		if resp.Data[i].VLANEnabled && resp.Data[i].VLAN == vlan {
-			return &resp.Data[i], nil
+	for i := range nets {
+		n := &nets[i]
+		if n.Default || n.Metadata.Origin != originUserDefined {
+			continue
+		}
+		if n.VLANID == vlan {
+			return n, nil
 		}
 	}
 	return nil, nil
 }
 
-func (u *Unifi) get(ctx context.Context, path string) ([]byte, error) {
-	return u.request(ctx, http.MethodGet, path, nil)
+var uuidRE = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+type unifiSite struct {
+	ID                string `json:"id"`
+	InternalReference string `json:"internalReference"`
+	Name              string `json:"name"`
 }
 
-// do issues a write and returns the created/updated object's _id when present.
-func (u *Unifi) do(ctx context.Context, method, path string, payload any) (string, error) {
-	body, err := u.request(ctx, method, path, payload)
+func (u *UnifiClient) site(ctx context.Context) (string, error) {
+	u.siteMu.Lock()
+	defer u.siteMu.Unlock()
+	if u.siteID != "" {
+		return u.siteID, nil
+	}
+	ref := u.cfg.Site
+	if ref == "" {
+		ref = "default"
+	}
+	if uuidRE.MatchString(ref) {
+		u.siteID = ref
+		return ref, nil
+	}
+	sites, err := listAll[unifiSite](ctx, u, "/sites")
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("list sites: %w", err)
 	}
-	var resp struct {
-		Data []struct {
-			ID string `json:"_id"`
-		} `json:"data"`
+	for _, s := range sites {
+		if s.InternalReference == ref || strings.EqualFold(s.Name, ref) {
+			u.siteID = s.ID
+			return s.ID, nil
+		}
 	}
-	_ = json.Unmarshal(body, &resp)
-	if len(resp.Data) > 0 {
-		return resp.Data[0].ID, nil
-	}
-	return "", nil
+	return "", fmt.Errorf("unifi site %q not found", ref)
 }
 
-func (u *Unifi) request(ctx context.Context, method, path string, payload any) ([]byte, error) {
-	url := fmt.Sprintf("%s/proxy/network/api/s/%s%s", strings.TrimRight(u.cfg.URL, "/"), u.cfg.Site, path)
-	var rdr *bytes.Reader
+func sitePath(siteID string, parts ...string) string {
+	segs := append([]string{"sites", siteID}, parts...)
+	for i, s := range segs {
+		segs[i] = url.PathEscape(s)
+	}
+	return "/" + strings.Join(segs, "/")
+}
+
+const pageLimit = 200
+
+type page[T any] struct {
+	Offset     int `json:"offset"`
+	Limit      int `json:"limit"`
+	Count      int `json:"count"`
+	TotalCount int `json:"totalCount"`
+	Data       []T `json:"data"`
+}
+
+func listAll[T any](ctx context.Context, u *UnifiClient, path string) ([]T, error) {
+	var out []T
+	for offset := 0; ; {
+		var p page[T]
+		q := url.Values{"offset": {fmt.Sprint(offset)}, "limit": {fmt.Sprint(pageLimit)}}
+		if err := u.request(ctx, http.MethodGet, path+"?"+q.Encode(), nil, &p); err != nil {
+			return nil, err
+		}
+		out = append(out, p.Data...)
+		offset += len(p.Data)
+		if len(p.Data) == 0 || offset >= p.TotalCount {
+			return out, nil
+		}
+	}
+}
+
+type httpError struct {
+	Method, Path string
+	Status       int
+	Body         string
+}
+
+func (e *httpError) Error() string {
+	return fmt.Sprintf("unifi %s %s: HTTP %d: %s", e.Method, e.Path, e.Status, e.Body)
+}
+
+func isNotFound(err error) bool {
+	he, ok := err.(*httpError)
+	return ok && he.Status == http.StatusNotFound
+}
+
+func (u *UnifiClient) request(ctx context.Context, method, path string, payload, out any) error {
+	endpoint := strings.TrimRight(u.cfg.URL, "/") + "/proxy/network/integration/v1" + path
+	var body io.Reader
 	if payload != nil {
 		b, err := json.Marshal(payload)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		rdr = bytes.NewReader(b)
-	} else {
-		rdr = bytes.NewReader(nil)
+		body = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, url, rdr)
+	req, err := http.NewRequestWithContext(ctx, method, endpoint, body)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	req.Header.Set("X-API-KEY", u.cfg.APIKey)
 	req.Header.Set("Accept", "application/json")
@@ -209,15 +335,22 @@ func (u *Unifi) request(ctx context.Context, method, path string, payload any) (
 	}
 	resp, err := u.http.Do(req)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	buf := new(bytes.Buffer)
-	_, _ = buf.ReadFrom(resp.Body)
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("unifi %s %s: HTTP %d: %s", method, path, resp.StatusCode, truncate(buf.String(), 300))
+	buf, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
 	}
-	return buf.Bytes(), nil
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return &httpError{Method: method, Path: path, Status: resp.StatusCode, Body: truncate(string(buf), 300)}
+	}
+	if out != nil && len(bytes.TrimSpace(buf)) > 0 {
+		if err := json.Unmarshal(buf, out); err != nil {
+			return fmt.Errorf("decode %s %s: %w", method, path, err)
+		}
+	}
+	return nil
 }
 
 func prefixOf(cidr string) (int, error) {
@@ -226,6 +359,9 @@ func prefixOf(cidr string) (int, error) {
 		return 0, fmt.Errorf("invalid subnet %q: %w", cidr, err)
 	}
 	ones, _ := ipnet.Mask.Size()
+	if ones < 8 || ones > 30 {
+		return 0, fmt.Errorf("subnet %q prefix /%d out of range for UniFi (8-30)", cidr, ones)
+	}
 	return ones, nil
 }
 

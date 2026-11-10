@@ -21,8 +21,8 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -30,55 +30,56 @@ import (
 	caasv1alpha1 "github.com/hbang/caas/api/v1alpha1"
 )
 
+// envtest has no CAPI/Kamaji CRDs, so reconcile errors after the network is generated.
 var _ = Describe("TenantCluster Controller", func() {
-	Context("When reconciling a resource", func() {
-		const resourceName = "test-resource"
+	ctx := context.Background()
+	key := types.NamespacedName{Name: "envtest-cluster", Namespace: "default"}
 
-		ctx := context.Background()
-
-		typeNamespacedName := types.NamespacedName{
-			Name:      resourceName,
-			Namespace: "default", // TODO(user):Modify as needed
+	BeforeEach(func() {
+		tc := &caasv1alpha1.TenantCluster{
+			ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace},
+			Spec: caasv1alpha1.TenantClusterSpec{
+				KubernetesVersion: "v1.34.3",
+				ControlPlane:      caasv1alpha1.ControlPlaneSpec{Replicas: 1},
+				Workers:           []caasv1alpha1.WorkerPool{{Name: "lab01", SourceNode: "lab01", TemplateID: 106, Replicas: 1}},
+			},
 		}
-		tenantcluster := &caasv1alpha1.TenantCluster{}
+		Expect(k8sClient.Create(ctx, tc)).To(Succeed())
+	})
 
-		BeforeEach(func() {
-			By("creating the custom resource for the Kind TenantCluster")
-			err := k8sClient.Get(ctx, typeNamespacedName, tenantcluster)
-			if err != nil && errors.IsNotFound(err) {
-				resource := &caasv1alpha1.TenantCluster{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      resourceName,
-						Namespace: "default",
-					},
-					// TODO(user): Specify other spec details if needed.
-				}
-				Expect(k8sClient.Create(ctx, resource)).To(Succeed())
-			}
-		})
+	AfterEach(func() {
+		tc := &caasv1alpha1.TenantCluster{}
+		Expect(k8sClient.Get(ctx, key, tc)).To(Succeed())
+		tc.Finalizers = nil
+		Expect(k8sClient.Update(ctx, tc)).To(Succeed())
+		Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, tc))).To(Succeed())
+		tcn := &caasv1alpha1.TenantClusterNetwork{}
+		if k8sClient.Get(ctx, types.NamespacedName{Name: key.Name}, tcn) == nil {
+			Expect(k8sClient.Delete(ctx, tcn)).To(Succeed())
+		}
+	})
 
-		AfterEach(func() {
-			// TODO(user): Cleanup logic after each test, like removing the resource instance.
-			resource := &caasv1alpha1.TenantCluster{}
-			err := k8sClient.Get(ctx, typeNamespacedName, resource)
-			Expect(err).NotTo(HaveOccurred())
+	It("generates an immutable TenantClusterNetwork and mirrors it into status", func() {
+		r := &TenantClusterReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Network: testNetCfgGinkgo()}
+		_, _ = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 
-			By("Cleanup the specific resource instance TenantCluster")
-			Expect(k8sClient.Delete(ctx, resource)).To(Succeed())
-		})
-		It("should successfully reconcile the resource", func() {
-			By("Reconciling the created resource")
-			controllerReconciler := &TenantClusterReconciler{
-				Client: k8sClient,
-				Scheme: k8sClient.Scheme(),
-			}
+		tcn := &caasv1alpha1.TenantClusterNetwork{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: key.Name}, tcn)).To(Succeed())
+		Expect(tcn.Spec.VLAN).To(Equal(30))
+		Expect(tcn.Spec.NodeSubnet).To(Equal("10.100.0.0/24"))
+		Expect(tcn.Spec.ClusterRef).To(Equal(caasv1alpha1.ClusterReference{Namespace: key.Namespace, Name: key.Name}))
 
-			_, err := controllerReconciler.Reconcile(ctx, reconcile.Request{
-				NamespacedName: typeNamespacedName,
-			})
-			Expect(err).NotTo(HaveOccurred())
-			// TODO(user): Add more specific assertions depending on your controller's reconciliation logic.
-			// Example: If you expect a certain status condition after reconciliation, verify it here.
-		})
+		tc := &caasv1alpha1.TenantCluster{}
+		Expect(k8sClient.Get(ctx, key, tc)).To(Succeed())
+		Expect(tc.Status.NetworkRef).To(Equal(key.Name))
+		Expect(tc.Status.Allocation.VLAN).To(Equal(30))
+		Expect(tc.Status.Allocation.HostRange).To(Equal("10.100.0.10-10.100.0.199"))
+		Expect(tc.Status.Allocation.LoadBalancerRange).To(Equal("10.100.0.200-10.100.0.250"))
+
+		By("rejecting a VLAN change (CEL immutability)")
+		tcn.Spec.VLAN = 31
+		err := k8sClient.Update(ctx, tcn)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("vlan is immutable"))
 	})
 })

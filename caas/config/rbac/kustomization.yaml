@@ -22,9 +22,6 @@ resources:
 # default, aiding admins in cluster management. Those roles are
 # not used by the caas itself. You can comment the following lines
 # if you do not want those helpers be installed with your Project.
-- vlanpool_admin_role.yaml
-- vlanpool_editor_role.yaml
-- vlanpool_viewer_role.yaml
 - tenantcluster_admin_role.yaml
 - tenantcluster_editor_role.yaml
 - tenantcluster_viewer_role.yaml

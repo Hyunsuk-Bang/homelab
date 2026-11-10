@@ -28,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	caasv1alpha1 "github.com/hbang/caas/api/v1alpha1"
+	"github.com/hbang/caas/internal/proxmox"
 )
 
 //go:embed templates/*.html
@@ -53,53 +54,69 @@ var machineSizes = []MachineSize{
 
 const defaultSize = "large"
 
+func (m MachineSize) MemoryGiB() int { return m.MemoryMiB / 1024 }
+
 func (m MachineSize) Label() string {
 	return fmt.Sprintf("%s — %d vCPU / %d GiB / %d GiB", m.Name, m.Cores, m.MemoryMiB/1024, m.DiskGiB)
 }
 
-// resolveVersion returns name if it's an allowed Kubernetes version, else the first
-// configured version. Guards against form tampering with an unsupported version.
-func (s *Server) resolveVersion(name string) string {
-	for _, v := range s.KubernetesVersions {
-		if v == name {
-			return v
+// resolveVersion returns name if templates exist for it, else the newest available
+// version, along with that version's per-node templates.
+func (s *Server) resolveVersion(ctx context.Context, name string) (string, []proxmox.Template, error) {
+	ts, err := s.Templates.Templates(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	versions := proxmox.Versions(ts)
+	if len(versions) == 0 {
+		return "", nil, fmt.Errorf("no worker templates found (tag them %s<version>)", proxmox.TagPrefix)
+	}
+	v := versions[0]
+	for _, c := range versions {
+		if c == name {
+			v = c
 		}
 	}
-	if len(s.KubernetesVersions) > 0 {
-		return s.KubernetesVersions[0]
-	}
-	return "v1.34.3"
+	return v, proxmox.ForVersion(ts, v), nil
 }
 
-// spreadWorkers distributes count workers across the configured Proxmox nodes
-// round-robin (e.g. 4 workers over 3 nodes → 2/1/1); node placement is hidden from
-// the UI, so this is where it's decided. It returns one WorkerPool per node *always* —
-// including replicas:0 — so that scaling down (a node's share dropping to 0) just sets
-// that MachineDeployment to 0 replicas (CAPI removes its VMs) instead of dropping the
-// pool from the applied bundle, which the controller's server-side apply would not
-// prune. Each pool pins to its node's local template (render clones onto the source node).
-func (s *Server) spreadWorkers(count int, size MachineSize) []caasv1alpha1.WorkerPool {
-	n := len(s.NodeTemplates)
-	if n == 0 {
+// spreadWorkers round-robins count workers over the nodes that have a template. It
+// emits one pool per node, including replicas 0, so scale-down never drops a pool from
+// the applied bundle (server-side apply would orphan its MachineDeployment). Nodes
+// already in existing keep their template ID, so scaling never swaps images; existing
+// pools on nodes that lost their template stay at 0 replicas.
+func spreadWorkers(nodes []proxmox.Template, existing []caasv1alpha1.WorkerPool, count int, size MachineSize) []caasv1alpha1.WorkerPool {
+	if len(nodes) == 0 {
 		return nil
 	}
 	if count < 0 {
 		count = 0
 	}
-	base, rem := count/n, count%n
-	workers := make([]caasv1alpha1.WorkerPool, 0, n)
-	for i, nt := range s.NodeTemplates {
+	prev := map[string]caasv1alpha1.WorkerPool{}
+	for _, p := range existing {
+		prev[p.SourceNode] = p
+	}
+	base, rem := count/len(nodes), count%len(nodes)
+	workers := make([]caasv1alpha1.WorkerPool, 0, len(nodes))
+	placed := map[string]bool{}
+	for i, t := range nodes {
 		reps := base
 		if i < rem {
-			reps++ // hand the remainder to the first nodes
+			reps++
 		}
-		workers = append(workers, caasv1alpha1.WorkerPool{
-			Name: nt.Node, SourceNode: nt.Node, TemplateID: nt.TemplateID,
-			Replicas:  int32(reps),
-			Cores:     size.Cores,
-			MemoryMiB: size.MemoryMiB,
-			DiskGiB:   size.DiskGiB,
-		})
+		pool := caasv1alpha1.WorkerPool{Name: t.Node, SourceNode: t.Node, TemplateID: t.VMID}
+		if p, ok := prev[t.Node]; ok {
+			pool.Name, pool.TemplateID = p.Name, p.TemplateID
+		}
+		pool.Replicas, pool.Cores, pool.MemoryMiB, pool.DiskGiB = int32(reps), size.Cores, size.MemoryMiB, size.DiskGiB
+		workers = append(workers, pool)
+		placed[t.Node] = true
+	}
+	for _, p := range existing {
+		if !placed[p.SourceNode] {
+			p.Replicas = 0
+			workers = append(workers, p)
+		}
 	}
 	return workers
 }
@@ -139,11 +156,32 @@ func resolveSize(name string) MachineSize {
 	return machineSizes[0]
 }
 
-// NodeTemplate maps a Proxmox source node to its pre-baked image template, used to
-// populate the launch form.
+// TemplateSource lists the worker image templates workers may be cloned from.
+type TemplateSource interface {
+	Templates(ctx context.Context) ([]proxmox.Template, error)
+}
+
+// NodeTemplate is one node=templateID pair of a static template list.
 type NodeTemplate struct {
 	Node       string
 	TemplateID int
+}
+
+// StaticTemplates offers the same node templates for each version, for when Proxmox
+// discovery isn't configured.
+type StaticTemplates struct {
+	Nodes    []NodeTemplate
+	Versions []string
+}
+
+func (st StaticTemplates) Templates(context.Context) ([]proxmox.Template, error) {
+	var out []proxmox.Template
+	for _, v := range st.Versions {
+		for _, n := range st.Nodes {
+			out = append(out, proxmox.Template{Node: n.Node, VMID: n.TemplateID, Version: v})
+		}
+	}
+	return out, nil
 }
 
 // ParseNodeTemplates parses "lab01=106,lab02=107,lab03=108" into NodeTemplates.
@@ -169,31 +207,29 @@ func ParseNodeTemplates(s string) ([]NodeTemplate, error) {
 
 // Server is the web UI. It is a controller-runtime Runnable.
 type Server struct {
-	Client        client.Client
-	Addr          string
-	Namespace     string
-	NodeTemplates []NodeTemplate
-	// KubernetesVersions are the selectable versions in the launch form. They must
-	// each have a matching pre-baked worker image template on Proxmox.
-	KubernetesVersions []string
-	tmpl               *template.Template
+	Client    client.Client
+	Addr      string
+	Namespace string
+	Templates TemplateSource
+	tmpl      *template.Template
 }
 
 // NewServer parses templates and returns a ready Server.
-func NewServer(c client.Client, addr, namespace string, nodes []NodeTemplate, k8sVersions []string) (*Server, error) {
+func NewServer(c client.Client, addr, namespace string, templates TemplateSource) (*Server, error) {
 	tmpl, err := template.New("").Funcs(template.FuncMap{
 		"age":       humanAge,
 		"cond":      conditionStatus,
 		"uiManaged": managedByUI,
 		"managedBy": managedByLabel,
+		"stages":    stages,
+		"vlanHue":   vlanHue,
+		"phase":     phaseClass,
+		"gib":       func(mib int) int { return mib / 1024 },
 	}).ParseFS(templatesFS, "templates/*.html")
 	if err != nil {
 		return nil, err
 	}
-	if len(k8sVersions) == 0 {
-		k8sVersions = []string{"v1.34.3"}
-	}
-	return &Server{Client: c, Addr: addr, Namespace: namespace, NodeTemplates: nodes, KubernetesVersions: k8sVersions, tmpl: tmpl}, nil
+	return &Server{Client: c, Addr: addr, Namespace: namespace, Templates: templates, tmpl: tmpl}, nil
 }
 
 // NeedLeaderElection lets the UI serve on every replica, not just the leader.
@@ -242,6 +278,7 @@ type listView struct {
 	Sizes              []MachineSize
 	DefaultSize        string
 	KubernetesVersions []string
+	TemplateError      string
 	Namespace          string
 }
 
@@ -252,11 +289,13 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sort.Slice(list.Items, func(i, j int) bool { return list.Items[i].Name < list.Items[j].Name })
-	s.render(w, "list.html", listView{
-		Clusters: list.Items,
-		Sizes:    machineSizes, DefaultSize: defaultSize,
-		KubernetesVersions: s.KubernetesVersions, Namespace: s.Namespace,
-	})
+	view := listView{Clusters: list.Items, Sizes: machineSizes, DefaultSize: defaultSize, Namespace: s.Namespace}
+	if ts, err := s.Templates.Templates(r.Context()); err != nil {
+		view.TemplateError = "Can't reach Proxmox to list worker templates: " + err.Error()
+	} else if view.KubernetesVersions = proxmox.Versions(ts); len(view.KubernetesVersions) == 0 {
+		view.TemplateError = "No worker templates found on Proxmox. Publish one per host with the tag " + proxmox.TagPrefix + "<version>, then reload."
+	}
+	s.render(w, "list.html", view)
 }
 
 func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
@@ -270,7 +309,11 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cpReplicas := atoiDefault(r.FormValue("cpReplicas"), 1)
-	version := s.resolveVersion(r.FormValue("kubernetesVersion"))
+	version, nodes, err := s.resolveVersion(r.Context(), r.FormValue("kubernetesVersion"))
+	if err != nil {
+		s.renderError(w, http.StatusServiceUnavailable, "No worker templates available", err.Error())
+		return
+	}
 	const cniType = "cilium" // CNI is fixed; not user-selectable
 
 	// The form asks only for a total worker count + size; placement across Proxmox
@@ -282,11 +325,7 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	size := resolveSize(r.FormValue("size")) // expand preset to concrete values
-	workers := s.spreadWorkers(workerCount, size)
-	if len(workers) == 0 {
-		s.renderError(w, http.StatusInternalServerError, "No Proxmox nodes configured", "The operator has no node templates to place workers on.")
-		return
-	}
+	workers := spreadWorkers(nodes, nil, workerCount, size)
 
 	tc := &caasv1alpha1.TenantCluster{
 		ObjectMeta: metav1.ObjectMeta{
@@ -298,7 +337,6 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 		},
 		Spec: caasv1alpha1.TenantClusterSpec{
 			KubernetesVersion: version,
-			PoolRef:           caasv1alpha1.PoolRef{Name: "default"},
 			ControlPlane:      caasv1alpha1.ControlPlaneSpec{Replicas: int32(cpReplicas)},
 			CNI:               caasv1alpha1.CNISpec{Type: cniType},
 			Workers:           workers,
@@ -347,11 +385,18 @@ func (s *Server) handleScale(w http.ResponseWriter, r *http.Request) {
 			"Scaling is disabled in the UI for clusters it didn't create. Change the worker count in its source (git).")
 		return
 	}
-	tc.Spec.Workers = s.spreadWorkers(count, workerSizeOf(tc))
-	if len(tc.Spec.Workers) == 0 {
-		s.renderError(w, http.StatusInternalServerError, "No Proxmox nodes configured", "The operator has no node templates to place workers on.")
+	ts, err := s.Templates.Templates(r.Context())
+	if err != nil {
+		s.renderError(w, http.StatusServiceUnavailable, "Can't list worker templates", err.Error())
 		return
 	}
+	nodes := proxmox.ForVersion(ts, tc.Spec.KubernetesVersion)
+	if len(nodes) == 0 {
+		s.renderError(w, http.StatusServiceUnavailable, "No worker templates available",
+			fmt.Sprintf("No Proxmox node has a %s%s template.", proxmox.TagPrefix, tc.Spec.KubernetesVersion))
+		return
+	}
+	tc.Spec.Workers = spreadWorkers(nodes, tc.Spec.Workers, count, workerSizeOf(tc))
 	if err := s.Client.Update(r.Context(), tc); err != nil {
 		s.httpError(w, err)
 		return
@@ -503,4 +548,70 @@ func conditionStatus(tc caasv1alpha1.TenantCluster, condType string) string {
 		return "Unknown"
 	}
 	return string(c.Status)
+}
+
+// Stage is one step of the provisioning track shown for each cluster.
+type Stage struct {
+	Name, State, Message string
+}
+
+var stageConds = []struct{ name, cond string }{
+	{"Network", caasv1alpha1.ConditionNetworkReady},
+	{"Control plane", caasv1alpha1.ConditionControlPlaneReady},
+	{"Workers", caasv1alpha1.ConditionWorkersReady},
+	{"CNI", caasv1alpha1.ConditionCNIReady},
+}
+
+// stages maps conditions onto the track: done, active (the first unfinished step),
+// failed, pending (blocked behind an earlier step) or deleting.
+func stages(tc caasv1alpha1.TenantCluster) []Stage {
+	out := make([]Stage, 0, len(stageConds))
+	blocked := false
+	for _, sc := range stageConds {
+		st := Stage{Name: sc.name, State: "pending", Message: "Waiting"}
+		c := meta.FindStatusCondition(tc.Status.Conditions, sc.cond)
+		if c != nil {
+			if st.Message = c.Message; st.Message == "" {
+				st.Message = c.Reason
+			}
+		}
+		switch {
+		case !tc.DeletionTimestamp.IsZero():
+			st.State, st.Message = "deleting", "Tearing down"
+		case c == nil:
+		case c.Status == metav1.ConditionTrue:
+			st.State = "done"
+		case failedReason(c.Reason):
+			st.State = "failed"
+		case !blocked:
+			st.State = "active"
+		}
+		if st.State != "done" {
+			blocked = true
+		}
+		out = append(out, st)
+	}
+	return out
+}
+
+func failedReason(reason string) bool {
+	for _, w := range []string{"Fail", "Invalid", "Conflict", "Error"} {
+		if strings.Contains(reason, w) {
+			return true
+		}
+	}
+	return false
+}
+
+// vlanHue spreads VLAN numbers around the colour wheel so each cluster keeps one colour.
+func vlanHue(vlan int) int { return (vlan * 137) % 360 }
+
+func phaseClass(tc caasv1alpha1.TenantCluster) string {
+	if !tc.DeletionTimestamp.IsZero() {
+		return "deleting"
+	}
+	if tc.Status.Phase == "" {
+		return "pending"
+	}
+	return strings.ToLower(tc.Status.Phase)
 }

@@ -1,5 +1,13 @@
 # Network Provider — vendor-agnostic VLAN/ACL automation (Phase 4 design)
 
+> **Status (2026-11): partly superseded.** `VLANPool` and the `10.<vlan>.0.0/<prefix>`
+> derivation are gone. Each TenantCluster now gets a generated, cluster-scoped
+> `TenantClusterNetwork` (VLAN and node subnet allocated independently from the operator's
+> `--network-*` flags), and a dedicated controller realizes it through this `Provider`
+> interface. The UniFi provider is implemented against the Integration API. Firewall/isolation
+> (section 3 onwards) is still TODO. Current source of truth: the `CLAUDE.md` files in
+> `api/v1alpha1`, `internal/allocator`, `internal/controller`, `internal/network`.
+
 Today the operator **allocates** a VLAN and **derives** the node subnet
 (`10.<vlan>.0.0/16`), but the actual network — the VLAN, its gateway/SVI, DHCP-off,
 and the isolation firewall rules — is provisioned **by hand** on UniFi. Phase 4
