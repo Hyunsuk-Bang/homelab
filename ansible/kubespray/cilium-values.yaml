@@ -41,5 +41,15 @@ bgpControlPlane:
 gatewayAPI:
   enabled: true
 
+# Roll the agent and Envoy DaemonSets one node at a time. The chart's default (2) would take
+# two of the three management nodes' datapaths down together.
+updateStrategy:
+  rollingUpdate:
+    maxUnavailable: 1
+envoy:
+  updateStrategy:
+    rollingUpdate:
+      maxUnavailable: 1
+
 operator:
   replicas: 2
