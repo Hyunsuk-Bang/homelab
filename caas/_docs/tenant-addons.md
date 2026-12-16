@@ -77,3 +77,37 @@ certificates that contain their IPs:
 
 While a CSR is pending the kubelet serves no certificate on 10250 (it does not fall back to a
 self-signed one), so the approver must keep running: renewals need approval too.
+
+## Decision: the edge reads tenants directly (2026-12-15)
+
+**Context.** Publishing a tenant app on the management cluster's internet-facing Gateway first
+used a hand-written EndpointSlice holding the app's tenant LoadBalancer IP. Nothing kept it in
+step with the tenant: a reinstalled Service could get another IP, and a dead tenant still looked
+`ready`, so the edge returned timeouts or 503s and nothing said why.
+
+**Options.**
+1. Multi-Cluster Services (ServiceExport/ServiceImport) via Cilium ClusterMesh. Rejected: needs
+   unique pod CIDRs (every tenant uses 10.244.0.0/16), tenant→management connectivity the
+   firewall blocks by design, and shared identity state, which undoes tenant isolation.
+2. caas pins each tenant ingress IP and derives both ends from one value. No drift, but no
+   readiness signal and still a fixed IP per tenant.
+3. A controller that watches each opted-in tenant (HTTPRoutes, Services, EndpointSlices) and
+   writes the management objects from live state.
+
+**Decision.** Option 3 (`internal/edge`, `EdgeReconciler`), opt-in per TenantCluster with
+`spec.ingress.hostnames`.
+
+**Why.** Intent stays with the app (an HTTPRoute in its own chart), the management side follows
+the tenant's real IPs and readiness, errors show up as standard route status in the tenant, and
+the platform still decides which hostnames a tenant may use.
+
+**Consequences.**
+- This reverses "caas holds no tenant clients" (option 3 of the kubelet RBAC decision above) for
+  opted-in tenants only. The edge reads tenant objects and writes only status, its own
+  `caas-edge` namespace/GatewayClass/Gateway, and missing Gateway API CRDs.
+- Connections come from the tenant's CAPI kubeconfig Secret (admin credentials), one per opted-in
+  tenant, held by `edge.Registry` (a small local version of CAPI's ClusterCache).
+- Traffic still enters a tenant only through LoadBalancer IPs; no cross-cluster pod routing.
+
+**Revisit when.** caas adopts Cluster API's Go module (then use `clustercache`), or tenants need
+TLS passthrough / TCP routes (TLSRoute/TCPRoute support in the plan).

@@ -1,6 +1,6 @@
 # internal/controller
 
-Two reconcilers.
+Three reconcilers.
 
 ## TenantCluster (`tenantcluster_controller.go`, `tenantcluster_network.go`)
 Orchestrates the lifecycle. `MaxConcurrentReconciles=1` (serializes allocation). Status is
@@ -42,6 +42,19 @@ checks cross-object uniqueness (same VLAN / overlapping subnet with an **older**
 `Conflict=True`, never provisioned, and its deletion never calls `DeleteNetwork`), then
 `EnsureNetwork` → `Ready`, `status.resourceRefs`. Resyncs every 5 min to repair drift. On delete:
 `DeleteNetwork`, then release the finalizer (failures keep it, phase `Deleting`).
+
+## Edge (`edge_controller.go`, logic in `internal/edge`)
+Only registered with `--edge-gateway`. Reconciles TenantClusters with `spec.ingress` (separate
+controller, `Named("edge")`); writes only `EdgeReady` + `status.edge`, with an optimistic-lock
+merge patch so it never overwrites the TenantCluster reconciler's status. Per reconcile: kubeconfig
+Secret → `edge.Registry` connection → reachability check (unreachable: mark the tenant's published
+endpoints not ready, retry in 30 s) → install tenant prerequisites (Gateway API CRDs if missing,
+`caas-edge` GatewayClass/Gateway) → add tenant watches once per connection (HTTPRoute on generation
+change, Services and EndpointSlices on every change) → `ResolveGrants` across all TenantClusters →
+`edge.Build` → label the management namespace `caas.hbang.io/edge=true`, server-side-apply the
+plan, prune stale objects by label → write route/Gateway/GatewayClass status in the tenant. Resyncs
+every 5 min. Dropping `spec.ingress` (or deletion) prunes the management objects and closes the
+connection. Also watches its own management objects (repairs edits) and kubeconfig Secrets.
 
 Tests: `tenantclusternetwork_controller_unit_test.go` (fake client + fake provider) and the
 envtest suite (`tenantcluster_controller_test.go`, real CRDs/CEL).

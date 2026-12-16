@@ -86,6 +86,28 @@ spec:
                 required:
                 - replicas
                 type: object
+              ingress:
+                description: |-
+                  Ingress publishes the tenant's HTTP apps through the management cluster's edge
+                  Gateway. Unset means the tenant publishes nothing and caas never connects to it.
+                properties:
+                  hostnames:
+                    description: |-
+                      Hostnames the tenant may publish: exact names (app.example.com) or names with one
+                      leading wildcard label (*.example.com, which matches any name ending in .example.com).
+                      A hostname granted to two tenants goes to the older one.
+                    items:
+                      description: |-
+                        Hostname is a DNS name, optionally starting with a "*." wildcard label (same rules as the
+                        Gateway API Hostname type).
+                      maxLength: 253
+                      minLength: 1
+                      pattern: ^(\*\.)?[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                      type: string
+                    maxItems: 64
+                    type: array
+                    x-kubernetes-list-type: set
+                type: object
               kubernetesVersion:
                 default: v1.34.3
                 type: string
@@ -242,6 +264,44 @@ spec:
                 x-kubernetes-list-type: map
               controlPlaneEndpoint:
                 type: string
+              edge:
+                description: Edge reports what the edge publishes for this tenant.
+                  Only set with spec.ingress.
+                properties:
+                  routes:
+                    description: Routes are the tenant HTTPRoutes attached to the
+                      caas edge Gateway.
+                    items:
+                      description: EdgeRoute is one tenant HTTPRoute and what became
+                        of it on the edge.
+                      properties:
+                        hostnames:
+                          description: Hostnames are the route's hostnames that were
+                            granted and published.
+                          items:
+                            type: string
+                          type: array
+                        message:
+                          description: Message explains what is missing when the route
+                            isn't published, or what was ignored.
+                          type: string
+                        name:
+                          type: string
+                        namespace:
+                          description: Namespace and Name identify the HTTPRoute inside
+                            the tenant.
+                          type: string
+                        published:
+                          description: Published is true when the route is on the
+                            edge Gateway with at least one backend.
+                          type: boolean
+                      required:
+                      - name
+                      - namespace
+                      - published
+                      type: object
+                    type: array
+                type: object
               kubeconfigSecretRef:
                 type: string
               namespace:

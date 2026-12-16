@@ -6,7 +6,9 @@ The two CRDs (group `caas.hbang.io`).
   pools (node/template/replicas/cores/mem/disk), CNI, and an optional `network` pin
   (`vlan` / `nodeSubnet`, read only when the network is first generated). Its `status` carries
   `networkRef`, an `allocation` **mirror** of the network spec (UI + printer columns), the
-  per-cluster `namespace`, control-plane endpoint, and conditions. `poolRef` is deprecated and
+  per-cluster `namespace`, control-plane endpoint, and conditions. Optional `spec.ingress.hostnames`
+  (exact or `*.domain`, Gateway API hostname pattern) opts the cluster into the edge; the edge
+  reports into `status.edge.routes` and the informational `EdgeReady` condition. `poolRef` is deprecated and
   ignored (kept so old manifests still validate). `tenantcluster_types.go`.
 - **`TenantClusterNetwork`** (cluster-scoped, short name `tcn`, named after its cluster) — the
   source of truth for one tenant's node network: `clusterRef`, `vlan`, `nodeSubnet`, `gateway`,

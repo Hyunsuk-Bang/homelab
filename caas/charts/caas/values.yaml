@@ -60,6 +60,12 @@ network:
   dns: "8.8.8.8,1.1.1.1"
   controlPlaneVIPPool: "172.17.0.0/16"
 
+# Edge: tenants with spec.ingress publish HTTPRoutes (granted hostnames only) on this
+# management-cluster Gateway ("namespace/name"). Empty disables the edge controller. The Gateway
+# must accept routes from namespaces labelled caas.hbang.io/edge=true.
+edge:
+  gateway: ""
+
 # UniFi network provider (optional). If disabled or unconfigured, the operator uses the
 # noop provider (networks must be provisioned out-of-band). Either set values (a Secret is
 # created) or point existingSecret at a Secret with keys url/apiKey/site.

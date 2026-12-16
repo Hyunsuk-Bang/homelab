@@ -50,6 +50,9 @@ spec:
         - --network-services={{ .Values.network.services }}
         - --network-dns={{ .Values.network.dns }}
         - --network-cp-vip-pool={{ .Values.network.controlPlaneVIPPool }}
+        {{- with .Values.edge.gateway }}
+        - --edge-gateway={{ . }}
+        {{- end }}
         {{- if .Values.web.enabled }}
         - --web-bind-address=:{{ .Values.web.service.port }}
         - --web-namespace={{ .Values.web.namespace }}

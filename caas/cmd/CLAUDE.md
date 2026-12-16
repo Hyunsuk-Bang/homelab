@@ -9,6 +9,8 @@ Builds the manager, then constructs and registers:
   at startup (`networkConfig` → `allocator.Config.Validate`, exits on bad config);
 - the `TenantClusterNetworkReconciler` with the **network provider**: UniFi if `UNIFI_URL` +
   `UNIFI_API_KEY` are set, else `Noop`;
+- the `EdgeReconciler` (with an `edge.Registry` runnable) only when `--edge-gateway` /
+  `EDGE_GATEWAY` names the management Gateway (`namespace/name`);
 - the **web UI** (unless `--web-bind-address` is empty), with its template source: Proxmox
   tag discovery from the `PROXMOX_*` credentials, or a static list if `--web-node-templates`
   is set.

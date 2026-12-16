@@ -12,9 +12,15 @@ replacing kube-proxy) plus a ClusterResourceSet giving Cilium the network's Load
 (announced on the node VLAN via ARP).
 Delete reverses it all; the network (and its VLAN/subnet claim) goes last.
 
+With `--edge-gateway`, tenants that set `spec.ingress.hostnames` can publish apps: an HTTPRoute in
+the tenant attached to `caas-edge/edge` is copied onto the management cluster's internet-facing
+Gateway, with backends kept pointed at the Services' live LoadBalancer IPs (`internal/edge`).
+
 ## Layout
 - `api/v1alpha1/` — CRDs (`TenantCluster`, `TenantClusterNetwork`)
-- `internal/controller/` — the two reconcilers (TenantCluster orchestrates; TenantClusterNetwork owns UniFi)
+- `internal/controller/` — the reconcilers (TenantCluster orchestrates; TenantClusterNetwork owns UniFi;
+  Edge publishes tenant HTTPRoutes)
+- `internal/edge/` — edge logic: grants, the published-object plan, tenant connections
 - `internal/allocator/` — VLAN + node subnet allocation (independent)
 - `internal/render/` — renders the CAPI object bundle
 - `internal/network/` — vendor-agnostic VLAN/firewall provider (UniFi + noop)

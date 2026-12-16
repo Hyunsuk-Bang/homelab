@@ -33,7 +33,11 @@ const (
 	// ConditionMetricsReady: metrics-server (and the kubelet serving-cert approver) is installed,
 	// so kubectl top works. Only set with Konnectivity; informational, does not gate Ready.
 	ConditionMetricsReady = "MetricsReady"
-	ConditionReady        = "Ready"
+	// ConditionEdgeReady: every HTTPRoute the tenant attached to the caas edge Gateway is
+	// published on the management cluster's edge Gateway. Only set with spec.ingress;
+	// informational, does not gate Ready.
+	ConditionEdgeReady = "EdgeReady"
+	ConditionReady     = "Ready"
 )
 
 // Phases for TenantCluster.status.phase.
@@ -118,7 +122,31 @@ type TenantClusterSpec struct {
 	Workers []WorkerPool `json:"workers"`
 	// +optional
 	SSHAuthorizedKeys []string `json:"sshAuthorizedKeys,omitempty"`
+	// Ingress publishes the tenant's HTTP apps through the management cluster's edge
+	// Gateway. Unset means the tenant publishes nothing and caas never connects to it.
+	// +optional
+	Ingress *IngressSpec `json:"ingress,omitempty"`
 }
+
+// IngressSpec lists what a tenant may publish on the edge. Inside the tenant, apps attach
+// HTTPRoutes to the Gateway caas-edge/edge; caas copies the granted ones to the management
+// cluster and keeps their backends pointed at the Services' live LoadBalancer IPs.
+type IngressSpec struct {
+	// Hostnames the tenant may publish: exact names (app.example.com) or names with one
+	// leading wildcard label (*.example.com, which matches any name ending in .example.com).
+	// A hostname granted to two tenants goes to the older one.
+	// +kubebuilder:validation:MaxItems=64
+	// +listType=set
+	// +optional
+	Hostnames []Hostname `json:"hostnames,omitempty"`
+}
+
+// Hostname is a DNS name, optionally starting with a "*." wildcard label (same rules as the
+// Gateway API Hostname type).
+// +kubebuilder:validation:MinLength=1
+// +kubebuilder:validation:MaxLength=253
+// +kubebuilder:validation:Pattern=`^(\*\.)?[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+type Hostname string
 
 // Allocation mirrors the TenantClusterNetwork spec for display.
 type Allocation struct {
@@ -136,6 +164,28 @@ type Allocation struct {
 	PodCIDR string `json:"podCIDR,omitempty"`
 	// +optional
 	ServiceCIDR string `json:"serviceCIDR,omitempty"`
+}
+
+// EdgeStatus is the edge's view of one tenant.
+type EdgeStatus struct {
+	// Routes are the tenant HTTPRoutes attached to the caas edge Gateway.
+	// +optional
+	Routes []EdgeRoute `json:"routes,omitempty"`
+}
+
+// EdgeRoute is one tenant HTTPRoute and what became of it on the edge.
+type EdgeRoute struct {
+	// Namespace and Name identify the HTTPRoute inside the tenant.
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	// Hostnames are the route's hostnames that were granted and published.
+	// +optional
+	Hostnames []string `json:"hostnames,omitempty"`
+	// Published is true when the route is on the edge Gateway with at least one backend.
+	Published bool `json:"published"`
+	// Message explains what is missing when the route isn't published, or what was ignored.
+	// +optional
+	Message string `json:"message,omitempty"`
 }
 
 // ObservedWorkers summarises worker MachineDeployment rollout.
@@ -181,6 +231,9 @@ type TenantClusterStatus struct {
 	KubeconfigSecretRef string `json:"kubeconfigSecretRef,omitempty"`
 	// +optional
 	ObservedWorkers ObservedWorkers `json:"observedWorkers,omitzero"`
+	// Edge reports what the edge publishes for this tenant. Only set with spec.ingress.
+	// +optional
+	Edge *EdgeStatus `json:"edge,omitempty"`
 	// +listType=map
 	// +listMapKey=type
 	// +optional

@@ -41,6 +41,7 @@ import (
 	caasv1alpha1 "github.com/hbang/caas/api/v1alpha1"
 	"github.com/hbang/caas/internal/allocator"
 	"github.com/hbang/caas/internal/controller"
+	"github.com/hbang/caas/internal/edge"
 	"github.com/hbang/caas/internal/network"
 	"github.com/hbang/caas/internal/proxmox"
 	"github.com/hbang/caas/internal/render"
@@ -126,6 +127,10 @@ func main() {
 		"Comma-separated DNS servers for tenant nodes")
 	flag.StringVar(&netCPPool, "network-cp-vip-pool", valueOrEnv("NETWORK_CP_VIP_POOL", "172.17.0.0/16"),
 		"Management-side pool Kamaji control-plane VIPs come from (tenants may reach it on tcp/6443)")
+	var edgeGateway string
+	flag.StringVar(&edgeGateway, "edge-gateway", valueOrEnv("EDGE_GATEWAY", ""),
+		"namespace/name of the management cluster's internet-facing Gateway; tenants with spec.ingress "+
+			"publish HTTPRoutes on it. Empty disables the edge controller")
 	opts := zap.Options{
 		Development: true,
 	}
@@ -236,6 +241,25 @@ func main() {
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "TenantClusterNetwork")
 		os.Exit(1)
+	}
+	edgeCfg, edgeOn, err := edge.ParseGatewayRef(edgeGateway)
+	if err != nil {
+		setupLog.Error(err, "invalid --edge-gateway")
+		os.Exit(1)
+	}
+	if edgeOn {
+		if err := (&controller.EdgeReconciler{
+			Client:   mgr.GetClient(),
+			Scheme:   mgr.GetScheme(),
+			Config:   edgeCfg,
+			Registry: &edge.Registry{Scheme: mgr.GetScheme()},
+		}).SetupWithManager(mgr); err != nil {
+			setupLog.Error(err, "unable to create controller", "controller", "Edge")
+			os.Exit(1)
+		}
+		setupLog.Info("edge: publishing tenant HTTPRoutes", "gateway", edgeGateway)
+	} else {
+		setupLog.Info("edge: disabled (no --edge-gateway)")
 	}
 	// +kubebuilder:scaffold:builder
 
