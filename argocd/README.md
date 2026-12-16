@@ -9,7 +9,7 @@ that syncs them (itself included).
 | `root` | `argocd/apps/` | automated, prune |
 | `argocd` | argo-helm `argo-cd` 10.20.12 + `argocd/values.yaml` | automated, prune |
 | `caas` | `caas/charts/caas` (image tag in `apps/caas.yaml`) | automated, prune |
-| `edge` | `edge/` (Gateway, cloudflared, routes) | automated, prune |
+| `edge` | `edge/` (Gateway, cloudflared) | automated, prune |
 | `gateway-api-crds` | `gateway-api/v1.6.3/` | automated, **never prunes** |
 | `cilium` | `cilium` 1.20.5 + `ansible/kubespray/cilium-values.yaml` | automated, **never prunes** (CNI) |
 

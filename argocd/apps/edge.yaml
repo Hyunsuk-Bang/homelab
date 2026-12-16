@@ -1,7 +1,7 @@
-# The internet edge: the edge Gateway, cloudflared, and hand-written routes (edge/).
+# The internet edge: the edge Gateway and cloudflared (edge/). Tenant apps are published by the
+# caas edge controller (TenantCluster spec.ingress), not by routes here.
 # The cloudflared tunnel token Secret is created by hand and isn't in Git; Argo CD doesn't
-# track it, so it is never pruned. EndpointSlices are excluded from Argo CD by default, so
-# the hand-written one in edge/routes/ is applied by hand and left alone here.
+# track it, so it is never pruned.
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
