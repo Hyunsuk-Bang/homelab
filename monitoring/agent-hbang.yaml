@@ -20,6 +20,16 @@ kubeScheduler:
 kubeControllerManager:
   enabled: false
 
+# The tenant's API server runs in Kamaji on the management cluster and can't reach Services
+# inside the tenant (no Konnectivity), so admission webhooks only time out: every PrometheusRule
+# write took 20s, which stalled Argo CD's diff and sync. Without the webhooks there's no
+# certificate job, so the operator serves plain HTTP inside the cluster.
+prometheusOperator:
+  admissionWebhooks:
+    enabled: false
+  tls:
+    enabled: false
+
 prometheus:
   agentMode: true
   prometheusSpec:
