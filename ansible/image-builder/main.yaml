@@ -30,7 +30,7 @@
 
     - name: Install dependencies
       apt:
-        name: [git, make, python3-pip, unzip, python3-full, ansible]
+        name: [git, make, python3-pip, unzip, python3-full, ansible, jq]   # jq: image-builder's set-ssh-password.sh
         state: present
         update_cache: true
 
@@ -63,6 +63,9 @@
         checksum: "sha256:e907d92eeec9df64163a7e454cbc8d7755e8ddc7ed42f99dbc80c40f1a138433"
         mode: '0644'
 
+    # image-builder takes the Kubernetes version ONLY from these packer vars (KUBERNETES_VERSION
+    # in the environment is ignored, so it silently built its own default). pkgs.k8s.io debs are
+    # <version>-1.1 in the v<major.minor> repo.
     - name: Write packer override vars
       copy:
         dest: /tmp/proxmox-override.json
@@ -71,28 +74,51 @@
             "disk_format": "qcow2",
             "iso_url": "",
             "iso_checksum": "",
-            "iso_file": "local:iso/ubuntu-24.04.4-live-server-amd64.iso"
+            "iso_file": "local:iso/ubuntu-24.04.4-live-server-amd64.iso",
+            "kubernetes_semver": "v{{ kubernetes_version }}",
+            "kubernetes_series": "v{{ kubernetes_version.split('.')[:2] | join('.') }}",
+            "kubernetes_deb_version": "{{ kubernetes_version }}-1.1",
+            "kubernetes_rpm_version": "{{ kubernetes_version }}"
           }
 
-    - name: Build Ubuntu 24.04 CAPI image onto {{ golden_storage }}
+    # Settings go in `environment`, not the script: on failure Ansible prints the command,
+    # which would leak the token into logs.
+    - name: Check for an existing golden image for this version
       shell: |
-        export PROXMOX_URL="{{ proxmox_url }}"
-        export PROXMOX_USERNAME="{{ proxmox_username }}"
-        export PROXMOX_TOKEN="{{ proxmox_token }}"
-        export PROXMOX_NODE="{{ proxmox_node }}"
-        export PROXMOX_STORAGE_POOL="{{ golden_storage }}"
-        export PROXMOX_BRIDGE="vmbr0"
-        export PROXMOX_ISO_POOL="local"
-        export KUBERNETES_VERSION="{{ kubernetes_version }}"
-        export PACKER_FLAGS="-var-file=/tmp/proxmox-override.json"
-        make build-proxmox-ubuntu-2404
+        pvesh get /cluster/resources --type vm --output-format json | python3 -c "
+        import json,sys,subprocess
+        for r in json.load(sys.stdin):
+            if r.get('template') and r.get('name') == 'ubuntu-2404-kube-v{{ kubernetes_version }}':
+                cfg = subprocess.run(['pvesh','get',f\"/nodes/{r['node']}/qemu/{r['vmid']}/config\",'--output-format','json'],capture_output=True,text=True).stdout
+                if '\"{{ golden_storage }}:' in cfg:
+                    print(r['vmid']); sys.exit(0)
+        sys.exit(1)"
+      args:
+        executable: /bin/bash
+      register: existing_golden
+      changed_when: false
+      failed_when: false
+
+    - name: Build Ubuntu 24.04 CAPI image onto {{ golden_storage }}
+      shell: make build-proxmox-ubuntu-2404
       args:
         chdir: "{{ image_builder_dir }}/images/capi"
+      environment:
+        PROXMOX_URL: "{{ proxmox_url }}"
+        PROXMOX_USERNAME: "{{ proxmox_username }}"
+        PROXMOX_TOKEN: "{{ proxmox_token }}"
+        PROXMOX_NODE: "{{ proxmox_node }}"
+        PROXMOX_STORAGE_POOL: "{{ golden_storage }}"
+        PROXMOX_BRIDGE: vmbr0
+        PROXMOX_ISO_POOL: local
+        KUBERNETES_VERSION: "{{ kubernetes_version }}"
+        PACKER_VAR_FILES: /tmp/proxmox-override.json   # user overrides, applied after the defaults
       register: build_result
+      when: existing_golden.rc != 0
 
     - name: Print build output
       debug:
-        msg: "{{ build_result.stdout_lines }}"
+        msg: "{{ build_result.stdout_lines if existing_golden.rc != 0 else 'golden image ' ~ existing_golden.stdout ~ ' already exists, not rebuilding' }}"
 
 - name: Publish a local copy of the golden image to every node
   hosts: proxmox
@@ -120,12 +146,14 @@
             if not r.get('template') or r.get('name')!='{{ image_name }}': continue
             cfg=subprocess.run(['pvesh','get',f\"/nodes/{r['node']}/qemu/{r['vmid']}/config\",'--output-format','json'],capture_output=True,text=True).stdout
             if '\"{{ golden_storage }}:' in cfg and (best is None or r['vmid']>best[0]): best=(r['vmid'],r['node'])
-        if not best: sys.exit('no golden template for {{ image_name }} on {{ golden_storage }}')
+        if not best: sys.exit('no golden template for {{ image_name }} on {{ golden_storage }} (did image-builder build a different Kubernetes version?)')
         print(*best)")
-        qm set "$gid" --tags "{{ golden_tag }}" >/dev/null
+        # pvesh, not qm: qm only acts on VMs on this node, and the golden may live elsewhere.
+        pvesh set "/nodes/$owner/qemu/$gid/config" --tags "{{ golden_tag }}" >/dev/null
         if [ "$owner" != "{{ proxmox_node }}" ]; then
           pvesh create "/nodes/$owner/qemu/$gid/migrate" --target "{{ proxmox_node }}" >/dev/null
-          for _ in $(seq 30); do [ -f "/etc/pve/nodes/{{ proxmox_node }}/qemu-server/$gid.conf" ] && break; sleep 1; done
+          for _ in $(seq 120); do [ -f "/etc/pve/nodes/{{ proxmox_node }}/qemu-server/$gid.conf" ] && break; sleep 1; done
+          [ -f "/etc/pve/nodes/{{ proxmox_node }}/qemu-server/$gid.conf" ] || { echo "golden $gid did not migrate from $owner to {{ proxmox_node }}" >&2; exit 1; }
         fi
         id=$(pvesh get /cluster/nextid)
         qm clone "$gid" "$id" --full 1 --storage "{{ local_storage }}" --name "{{ image_name }}"

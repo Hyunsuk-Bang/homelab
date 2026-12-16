@@ -1,0 +1,12 @@
+# kubectl apply -k ansible/image-builder   (on the management k3s)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+- cronjob.yaml
+configMapGenerator:
+- name: image-builder-playbook
+  namespace: image-builder
+  files:
+  - main.yaml
+  - inventory
+  - watch.py

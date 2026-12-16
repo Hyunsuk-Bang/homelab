@@ -1,0 +1,69 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: image-builder
+---
+# Daily: build worker templates for the newest patch of the newest 2 Kubernetes minors.
+# Secret image-builder-secrets (not in git) must hold:
+#   ssh-key      private key for root@ the Proxmox nodes
+#   known_hosts  ssh-keyscan of the Proxmox nodes (host keys are verified)
+#   url          https://192.168.10.10:8006
+#   tokenID      Proxmox API token id (Packer creates the VM with it)
+#   tokenSecret  Proxmox API token secret
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: caas-image-builder
+  namespace: image-builder
+spec:
+  schedule: "0 3 * * *"
+  timeZone: America/Chicago
+  concurrencyPolicy: Forbid       # builds share lab01 and the golden storage
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0             # a failed build retries at the next schedule, not in a loop
+      activeDeadlineSeconds: 21600
+      template:
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            fsGroup: 1000
+          containers:
+          - name: build
+            image: banghsk99/caas-image-builder:0.1.0
+            env:
+            - {name: KEEP_MINORS, value: "2"}
+            - {name: MAX_MINOR, value: ""}       # e.g. "1.36" to hold back a minor
+            - {name: DRY_RUN, value: "false"}
+            - name: PROXMOX_URL
+              valueFrom: {secretKeyRef: {name: image-builder-secrets, key: url}}
+            - name: PROXMOX_TOKEN_ID
+              valueFrom: {secretKeyRef: {name: image-builder-secrets, key: tokenID}}
+            - name: PROXMOX_TOKEN_SECRET
+              valueFrom: {secretKeyRef: {name: image-builder-secrets, key: tokenSecret}}
+            resources:
+              requests: {cpu: 50m, memory: 256Mi}
+              limits: {memory: 1Gi}
+            securityContext:
+              allowPrivilegeEscalation: false
+              capabilities: {drop: [ALL]}
+            volumeMounts:
+            - {name: playbook, mountPath: /playbook, readOnly: true}
+            - {name: ssh, mountPath: /ssh, readOnly: true}
+          volumes:
+          - name: playbook
+            configMap: {name: image-builder-playbook}
+          - name: ssh
+            secret:
+              secretName: image-builder-secrets
+              defaultMode: 0440
+              items:
+              - {key: ssh-key, path: ssh-key}
+              - {key: known_hosts, path: known_hosts}
