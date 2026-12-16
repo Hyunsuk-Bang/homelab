@@ -6,7 +6,9 @@
 # - The chart generates a new CA and Hubble server certificate on every render; Argo CD
 #   ignores their data and keeps the live certificates (RespectIgnoreDifferences), otherwise
 #   the app would always be out of sync and every sync would rotate them.
-# - Sync is manual until the first sync has been reviewed; then automate it here.
+# - Automated with self-heal since the first (reviewed) sync on 2026-12-15. That sync only
+#   dropped an empty --k8s-api-server-urls flag (Helm 3 renders the chart's null default,
+#   Argo CD's Helm 4 doesn't) and rolled the agents one node at a time.
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -38,6 +40,9 @@ spec:
       namespace: kube-system
       jsonPointers: [/data]
   syncPolicy:
+    automated:
+      prune: false
+      selfHeal: true
     syncOptions:
       - RespectIgnoreDifferences=true
       - ServerSideApply=true

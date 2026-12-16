@@ -11,7 +11,7 @@ that syncs them (itself included).
 | `caas` | `caas/charts/caas` (image tag in `apps/caas.yaml`) | automated, prune |
 | `edge` | `edge/` (Gateway, cloudflared, routes) | automated, prune |
 | `gateway-api-crds` | `gateway-api/v1.6.3/` | automated, **never prunes** |
-| `cilium` | `cilium` 1.20.5 + `ansible/kubespray/cilium-values.yaml` | **manual** (CNI), never prunes |
+| `cilium` | `cilium` 1.20.5 + `ansible/kubespray/cilium-values.yaml` | automated, **never prunes** (CNI) |
 
 Left out on purpose (installed by other tools): kube-vip (kubespray static pods), the Cluster
 API providers and cert-manager (`clusterctl`), Kamaji (Helm, for now).
