@@ -1,0 +1,41 @@
+# hbang: the tenant for public apps (bpfsimulator.com, deployed into it by Argo CD,
+# argocd/apps/bpf-simulator.yaml). Re-created from Git on 2026-12-15; its management namespace
+# is cluster-hbang.
+apiVersion: caas.hbang.io/v1alpha1
+kind: TenantCluster
+metadata:
+  name: hbang
+  namespace: default
+spec:
+  kubernetesVersion: v1.37.3
+  controlPlane:
+    replicas: 3
+  cni:
+    type: cilium
+  # Hostnames this cluster may publish on the caas edge.
+  ingress:
+    hostnames:
+      - bpfsimulator.com
+  workers:
+    # Template IDs are the v1.37.3 images on each Proxmox node.
+    - name: lab01
+      sourceNode: lab01
+      templateID: 106
+      replicas: 1
+      cores: 2
+      memoryMiB: 4096
+      diskGiB: 40
+    - name: lab02
+      sourceNode: lab02
+      templateID: 111
+      replicas: 1
+      cores: 2
+      memoryMiB: 4096
+      diskGiB: 40
+    - name: lab03
+      sourceNode: lab03
+      templateID: 113
+      replicas: 0
+      cores: 2
+      memoryMiB: 4096
+      diskGiB: 40
