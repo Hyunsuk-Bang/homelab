@@ -1,0 +1,26 @@
+# bpf-simulator (bpfsimulator.com) runs in the hbang tenant cluster. Argo CD on the management
+# cluster deploys it there from the app's own repo; the chart's HTTPRoute publishes it through
+# the caas edge (hbang's TenantCluster grants bpfsimulator.com).
+#
+# Destination "hbang" is an Argo CD cluster Secret (argocd/cluster-hbang, created by hand, not in
+# Git) holding a token for the argocd-manager ServiceAccount in hbang.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: bpf-simulator
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/Hyunsuk-Bang/bpf_simulator.git
+    targetRevision: main
+    path: k8s/helm-chart
+    helm:
+      releaseName: bpf-simulator
+  destination:
+    name: hbang
+    namespace: bpf-simulator
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true

@@ -12,6 +12,7 @@ that syncs them (itself included).
 | `edge` | `edge/` (Gateway, cloudflared) | automated, prune |
 | `gateway-api-crds` | `gateway-api/v1.6.3/` | automated, **never prunes** |
 | `cilium` | `cilium` 1.20.5 + `ansible/kubespray/cilium-values.yaml` | automated, **never prunes** (CNI) |
+| `bpf-simulator` | github.com/Hyunsuk-Bang/bpf_simulator `k8s/helm-chart` → cluster **hbang** | automated, prune |
 
 Left out on purpose (installed by other tools): kube-vip (kubespray static pods), the Cluster
 API providers and cert-manager (`clusterctl`), Kamaji (Helm, for now).
@@ -35,6 +36,13 @@ kubectl apply -f argocd/apps/root.yaml
 ```
 
 From then on, change things by pushing to `master`.
+
+## Tenant clusters
+
+Argo CD deploys into tenant clusters registered as cluster Secrets (`argocd/cluster-<name>`,
+label `argocd.argoproj.io/secret-type: cluster`), created by hand: a token for an `argocd-manager`
+ServiceAccount (cluster-admin) in the tenant's `kube-system`, like `argocd cluster add` makes.
+Registered: `hbang` (https://172.17.0.2:6443).
 
 ## Secrets
 
