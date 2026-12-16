@@ -1,0 +1,39 @@
+# kube-prometheus-stack in agent mode on the management cluster: scrapes this cluster (and the
+# UPS) and remote-writes everything to the central Prometheus in the observability tenant
+# (central.yaml). No local storage, rules, Alertmanager or Grafana. Deployed by Argo CD
+# (argocd/apps/mgmt-monitoring-agent.yaml).
+
+alertmanager:
+  enabled: false
+grafana:
+  enabled: false
+defaultRules:
+  create: false # rules run centrally
+
+# No kube-proxy here (Cilium replaces it); etcd runs on the hosts and needs client certificates
+# to scrape, not wired up yet. The scheduler and controller-manager listen on all addresses.
+kubeProxy:
+  enabled: false
+kubeEtcd:
+  enabled: false
+
+prometheus:
+  agentMode: true
+  prometheusSpec:
+    externalLabels:
+      cluster: mgmt
+    remoteWrite:
+      - url: http://10.100.2.201:9090/api/v1/write
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    probeSelectorNilUsesHelmValues: false
+    scrapeConfigSelectorNilUsesHelmValues: false
+    additionalScrapeConfigs:
+      # CyberPower GX1500U via NUT on the Raspberry Pi (carried over from the trial Prometheus;
+      # tenants can't reach the Pi, so the management cluster scrapes it).
+      - job_name: ups
+        metrics_path: /ups_metrics
+        static_configs:
+          - targets: ["192.168.10.15:9199"]
+            labels:
+              ups: gx1500

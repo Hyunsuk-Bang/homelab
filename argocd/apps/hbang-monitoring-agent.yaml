@@ -1,0 +1,35 @@
+# Prometheus agent in the hbang tenant, pushing to the central Prometheus.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: hbang-monitoring-agent
+  namespace: argocd
+spec:
+  project: default
+  sources:
+    - repoURL: https://prometheus-community.github.io/helm-charts
+      chart: kube-prometheus-stack
+      targetRevision: 96.3.0
+      helm:
+        releaseName: agent
+        valueFiles:
+          - $values/monitoring/agent-hbang.yaml
+    - repoURL: https://github.com/Hyunsuk-Bang/homelab.git
+      targetRevision: master
+      ref: values
+  destination:
+    name: hbang
+    namespace: monitoring
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - ServerSideApply=true # the Prometheus Operator CRDs are too big for client-side apply
+      - CreateNamespace=true
+    retry:
+      limit: 20
+      backoff:
+        duration: 30s
+        factor: 2
+        maxDuration: 5m

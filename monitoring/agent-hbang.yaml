@@ -1,0 +1,33 @@
+# kube-prometheus-stack in agent mode in the hbang tenant: scrapes this cluster and
+# remote-writes to the central Prometheus in the observability tenant (central.yaml).
+# Deployed by Argo CD (argocd/apps/hbang-monitoring-agent.yaml).
+
+alertmanager:
+  enabled: false
+grafana:
+  enabled: false
+defaultRules:
+  create: false # rules run centrally
+
+# Tenants have no kube-proxy (Cilium), and etcd, the scheduler and the controller-manager run in
+# Kamaji on the management cluster.
+kubeProxy:
+  enabled: false
+kubeEtcd:
+  enabled: false
+kubeScheduler:
+  enabled: false
+kubeControllerManager:
+  enabled: false
+
+prometheus:
+  agentMode: true
+  prometheusSpec:
+    externalLabels:
+      cluster: hbang
+    remoteWrite:
+      - url: http://10.100.2.201:9090/api/v1/write
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    probeSelectorNilUsesHelmValues: false
+    scrapeConfigSelectorNilUsesHelmValues: false

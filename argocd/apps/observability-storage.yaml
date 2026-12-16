@@ -1,0 +1,23 @@
+# local-path-provisioner in the observability tenant: the "local-path" StorageClass that the
+# central Prometheus and Grafana keep their data on (each worker's own disk). Tenants ship
+# without storage.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: observability-storage
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1" # before the monitoring stack that needs it
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/rancher/local-path-provisioner.git
+    targetRevision: v0.0.39
+    path: deploy
+  destination:
+    name: observability
+    namespace: local-path-storage
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
