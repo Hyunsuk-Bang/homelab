@@ -1,0 +1,45 @@
+# Cilium for the kubespray management cluster (mgmt01-03).
+# Same design as the k3s management cluster (caas/config/bootstrap/cilium-values.yaml):
+# kube-proxy replacement, native routing, BGP control plane.
+#
+# Managed by Argo CD (argocd/apps/cilium.yaml): change this file and push to master. Only
+# for a fresh cluster (after kubespray's cluster.yml, which deploys no CNI and no kube-proxy,
+# and before Argo CD exists) install it by hand:
+#
+#   helm install cilium cilium/cilium --version 1.20.5 -n kube-system \
+#     -f ~/homelab/ansible/kubespray/cilium-values.yaml
+#
+cluster:
+  name: mgmt
+
+# No kube-proxy, so Cilium must reach the API server directly: the kube-vip VIP.
+k8sServiceHost: 192.168.10.25
+k8sServicePort: 6443
+kubeProxyReplacement: true
+
+# All nodes share one L2 segment (192.168.10.0/24), so pod routes go node to node.
+routingMode: native
+autoDirectNodeRoutes: true
+ipv4NativeRoutingCIDR: 10.233.64.0/18
+ipam:
+  mode: cluster-pool
+  operator:
+    clusterPoolIPv4PodCIDRList: ["10.233.64.0/18"]   # kubespray kube_pods_subnet
+    clusterPoolIPv4MaskSize: 24
+bpf:
+  masquerade: true
+
+# BGP is enabled but not configured yet: the CiliumBGPClusterConfig / peer / LB pool
+# objects are applied once UniFi peers with 192.168.10.20-22 and the LoadBalancer
+# pool for this cluster is decided (172.17.0.0/16 is still announced by k3s).
+bgpControlPlane:
+  enabled: true
+
+# Gateway API (the edge Gateway that fronts tenant apps, see ~/homelab/edge). Needs the
+# Gateway API v1.6.3 standard CRDs installed first: the chart only creates the "cilium"
+# GatewayClass when the API exists, and the operator only checks for the CRDs at start.
+gatewayAPI:
+  enabled: true
+
+operator:
+  replicas: 2

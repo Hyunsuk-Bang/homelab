@@ -1,0 +1,34 @@
+# The edge Gateway: the one front door for apps running in tenant clusters.
+#
+#   Internet -> Cloudflare -> tunnel -> cloudflared (cloudflared.yaml) -> this Gateway
+#   -> HTTPRoute by hostname (routes/) -> selectorless Service -> tenant LoadBalancer IP
+#
+# The management nodes reach tenant LoadBalancer IPs through the UniFi: caas's firewall
+# rules only restrict traffic *from* tenant VLANs (caas/internal/network/unifi_firewall.go).
+#
+# Needs Gateway API (v1.6.3 standard CRDs) and gatewayAPI.enabled in
+# ansible/kubespray/cilium-values.yaml. Cilium creates Service cilium-gateway-edge for it.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: edge
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: edge
+  namespace: edge
+spec:
+  gatewayClassName: cilium
+  # Pinned so LAN tests (and any future port forward) have a fixed target; announced over BGP.
+  addresses:
+    - type: IPAddress
+      value: 172.17.255.10
+  listeners:
+    # Plain HTTP: Cloudflare terminates TLS, and the tunnel is encrypted up to cloudflared.
+    - name: http
+      protocol: HTTP
+      port: 80
+      allowedRoutes:
+        namespaces:
+          from: Same   # only routes in this namespace: the platform decides who gets a hostname

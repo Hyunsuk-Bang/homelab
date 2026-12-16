@@ -1,0 +1,64 @@
+# BGP + LoadBalancer IPs for the kubespray management cluster. Same as what the k3s
+# cluster ran (the live objects, not bgp/cilium-bgp.yaml, which had drifted), except the
+# peer: UniFi's address on the nodes' VLAN, 192.168.10.1. UniFi (ASN 65100) must list
+# 192.168.10.20-22 as neighbours in its FRR config (see bgp/bgp.conf).
+#
+#   kubectl apply -f ~/homelab/ansible/kubespray/cilium-bgp.yaml
+apiVersion: cilium.io/v2
+kind: CiliumBGPClusterConfig
+metadata:
+  name: cilium-unifi
+spec:
+  nodeSelector:
+    matchLabels: {}
+  bgpInstances:
+    - name: "65200"
+      localASN: 65200
+      peers:
+        - name: unifi-65100
+          peerASN: 65100
+          peerAddress: 192.168.10.1
+          peerConfigRef:
+            name: peer-config
+---
+apiVersion: cilium.io/v2
+kind: CiliumBGPPeerConfig
+metadata:
+  name: peer-config
+spec:
+  ebgpMultihop: 1
+  gracefulRestart:
+    enabled: true
+    restartTimeSeconds: 120
+  families:
+    - afi: ipv4
+      safi: unicast
+      advertisements:
+        matchLabels:
+          advertise: bgp
+---
+apiVersion: cilium.io/v2
+kind: CiliumBGPAdvertisement
+metadata:
+  name: loadbalancer-services
+  labels:
+    advertise: bgp
+spec:
+  advertisements:
+    - advertisementType: Service
+      service:
+        addresses:
+          - LoadBalancerIP
+      selector:
+        matchLabels: {}
+---
+# Kamaji tenant control-plane VIPs (caas --network-cp-vip-pool=172.17.0.0/16).
+apiVersion: cilium.io/v2
+kind: CiliumLoadBalancerIPPool
+metadata:
+  name: default-bgp-ip-pool
+spec:
+  allowFirstLastIPs: "No"
+  blocks:
+    - start: 172.17.0.2
+      stop: 172.17.255.254
