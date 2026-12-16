@@ -31,7 +31,7 @@ const (
 	// tenant. Informational; it does not gate Ready.
 	ConditionLoadBalancerReady = "LoadBalancerReady"
 	// ConditionMetricsReady: metrics-server (and the kubelet serving-cert approver) is installed,
-	// so kubectl top works. Only set with Konnectivity; informational, does not gate Ready.
+	// so kubectl top works. Informational; it does not gate Ready.
 	ConditionMetricsReady = "MetricsReady"
 	// ConditionEdgeReady: every HTTPRoute the tenant attached to the caas edge Gateway is
 	// published on the management cluster's edge Gateway. Only set with spec.ingress;
@@ -67,16 +67,14 @@ type NetworkPin struct {
 	NodeSubnet string `json:"nodeSubnet,omitempty"`
 }
 
-// ControlPlaneSpec configures the Kamaji hosted control plane.
+// ControlPlaneSpec configures the Kamaji hosted control plane. Every control plane gets Kamaji's
+// Konnectivity addon: an agent in the tenant tunnels out to it (tcp/8132) so the API server can
+// reach pod and Service IPs (admission webhooks, aggregated APIs such as metrics-server,
+// service proxy), which it otherwise can't from the management cluster.
 type ControlPlaneSpec struct {
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:default=3
 	Replicas int32 `json:"replicas"`
-	// Konnectivity adds Kamaji's Konnectivity addon: an agent in the tenant tunnels out to the
-	// control plane (tcp/8132) so the API server can reach pod and Service IPs (admission
-	// webhooks, aggregated APIs such as metrics-server, service proxy).
-	// +optional
-	Konnectivity bool `json:"konnectivity,omitempty"`
 }
 
 // CNISpec selects the CNI installed into the tenant cluster (Phase 2).

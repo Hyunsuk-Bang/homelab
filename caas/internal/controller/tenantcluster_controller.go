@@ -192,14 +192,10 @@ func (r *TenantClusterReconciler) reconcileCNI(ctx context.Context, tc *caasv1al
 	return r.mirrorRelease(ctx, tc, caasv1alpha1.ConditionCNIReady, render.CNIName(tc), "Cilium")
 }
 
-// reconcileMetrics installs metrics-server + the kubelet serving-cert approver on Konnectivity
-// clusters once Cilium is up, and mirrors metrics-server's release into MetricsReady.
+// reconcileMetrics installs metrics-server + the kubelet serving-cert approver once Cilium is
+// up, and mirrors metrics-server's release into MetricsReady.
 func (r *TenantClusterReconciler) reconcileMetrics(ctx context.Context, tc *caasv1alpha1.TenantCluster, net caasv1alpha1.TenantClusterNetworkSpec, cniReady bool) {
 	objs := render.MetricsAddons(tc, net)
-	if objs == nil {
-		meta.RemoveStatusCondition(&tc.Status.Conditions, caasv1alpha1.ConditionMetricsReady)
-		return
-	}
 	if !cniReady {
 		r.setCond(tc, caasv1alpha1.ConditionMetricsReady, metav1.ConditionFalse, "AwaitingCNI", "waiting for Cilium")
 		return

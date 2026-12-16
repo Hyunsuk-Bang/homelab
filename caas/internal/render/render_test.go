@@ -219,14 +219,9 @@ func TestBaseGrantsKubeletAPI(t *testing.T) {
 	}
 }
 
-func TestKonnectivityOptIn(t *testing.T) {
+func TestKonnectivityAlwaysOn(t *testing.T) {
 	tc := &caasv1alpha1.TenantCluster{}
 	tc.Name = "demo"
-	addons, _, _ := unstructured.NestedMap(ControlPlane(tc).Object, "spec", "addons")
-	if _, ok := addons["konnectivity"]; ok {
-		t.Fatalf("konnectivity rendered without opting in: %v", addons)
-	}
-	tc.Spec.ControlPlane.Konnectivity = true
 	port, found, _ := unstructured.NestedInt64(ControlPlane(tc).Object, "spec", "addons", "konnectivity", "server", "port")
 	if !found || port != KonnectivityPort {
 		t.Fatalf("konnectivity server port = %d (found %v)", port, found)
@@ -237,18 +232,14 @@ func TestKonnectivityOptIn(t *testing.T) {
 	}
 }
 
-func TestMetricsAddonsNeedKonnectivity(t *testing.T) {
+func TestMetricsAddons(t *testing.T) {
 	tc := &caasv1alpha1.TenantCluster{}
 	tc.Name = "konn"
 	net := caasv1alpha1.TenantClusterNetworkSpec{NodeSubnet: "10.100.2.0/24"}
-	if MetricsAddons(tc, net) != nil {
-		t.Fatal("metrics add-ons rendered without Konnectivity")
-	}
-	if _, found, _ := unstructured.NestedSlice(kubeadmConfigTemplate(tc).Object, "spec", "template", "spec", "files"); found {
-		t.Fatal("kubelet serving patch rendered without Konnectivity")
+	if _, found, _ := unstructured.NestedSlice(kubeadmConfigTemplate(tc).Object, "spec", "template", "spec", "files"); !found {
+		t.Fatal("kubelet serving patch not rendered")
 	}
 
-	tc.Spec.ControlPlane.Konnectivity = true
 	objs := MetricsAddons(tc, net)
 	if len(objs) != 2 || objs[0].GetName() != "konn-kubelet-csr-approver" || objs[1].GetName() != MetricsServerName(tc) {
 		t.Fatalf("add-ons = %v", objs)

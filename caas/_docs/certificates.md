@@ -155,7 +155,7 @@ worker and `system:bootstrap:k28018` for its replacement.
 ### D. The kubelet's serving certificate (port 10250)
 
 Before caas changed anything, the kubelet made its own self-signed serving certificate without
-IP SANs. Nothing could verify it. With Konnectivity enabled, caas adds `serverTLSBootstrap: true`:
+IP SANs. Nothing could verify it. caas now adds `serverTLSBootstrap: true` on every tenant:
 
 ```
 1. kubelet creates a CSR: signer kubernetes.io/kubelet-serving
@@ -176,7 +176,7 @@ one), so the approver must stay running; renewals need it too. Details and the d
 ### E. API server → kubelet (`kubectl exec`, `logs`, `port-forward`)
 
 ```
-API server ──(Konnectivity tunnel on konn; direct to the node IP on other clusters)──► 10.100.2.10:10250
+API server ──(Konnectivity tunnel; every tenant has it)──► 10.100.2.10:10250
    client side:  API server presents CN=kube-apiserver-kubelet-client
                  (--kubelet-client-certificate / --kubelet-client-key)
                  kubelet verifies it against its client CA = cluster CA

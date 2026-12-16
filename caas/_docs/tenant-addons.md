@@ -62,7 +62,7 @@ clusters, needs nothing external, and lets the operator generate per-cluster con
   artifact (`oci://registry-1.docker.io/banghsk99`) and installed by a HelmChartProxy would give
   `helm uninstall` cleanup and visible chart versions.
 
-## Related: kubelet serving certificates (Konnectivity clusters)
+## Related: kubelet serving certificates (every tenant)
 
 `kubectl top` needs metrics-server to verify kubelets, so kubelets need CA-signed serving
 certificates that contain their IPs:

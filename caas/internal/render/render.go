@@ -50,8 +50,8 @@ const (
 	ciliumRepo    = "https://helm.cilium.io"
 	ciliumVersion = "1.19.1"
 
-	// Metrics stack, installed only with Konnectivity (the API server reaches metrics-server
-	// through the tunnel). Bump a version here to upgrade every such tenant.
+	// Metrics stack, installed in every tenant (the API server reaches metrics-server through
+	// the Konnectivity tunnel). Bump a version here to upgrade every tenant.
 	csrApproverRepo      = "https://postfinance.github.io/kubelet-csr-approver"
 	csrApproverVersion   = "1.2.15"
 	metricsServerRepo    = "https://kubernetes-sigs.github.io/metrics-server/"
@@ -108,13 +108,13 @@ func ControlPlane(tc *caasv1alpha1.TenantCluster) *unstructured.Unstructured {
 	if !KubeProxyReplaced(tc) {
 		addons["kubeProxy"] = map[string]any{}
 	}
-	if tc.Spec.ControlPlane.Konnectivity {
-		// Kamaji adds the server sidecar + egress selector, exposes the port on the control
-		// plane's LoadBalancer Service, and deploys the agent DaemonSet into the tenant.
-		addons["konnectivity"] = map[string]any{
-			"server": map[string]any{"port": int64(KonnectivityPort)},
-			"agent":  map[string]any{"mode": "DaemonSet"},
-		}
+	// Konnectivity, always: Kamaji adds the server sidecar + egress selector, exposes the port on
+	// the control plane's LoadBalancer Service, and deploys the agent DaemonSet into the tenant.
+	// Without it the API server, running on the management cluster, can't reach pod and Service
+	// IPs in the tenant, so admission webhooks and aggregated APIs silently time out.
+	addons["konnectivity"] = map[string]any{
+		"server": map[string]any{"port": int64(KonnectivityPort)},
+		"agent":  map[string]any{"mode": "DaemonSet"},
 	}
 	return obj(gvKamaji, "KamajiControlPlane", tc.Name, ClusterNamespace(tc), map[string]any{
 		"dataStoreName": "default",
@@ -273,16 +273,12 @@ func helmChartProxy(tc *caasv1alpha1.TenantCluster, name, repo, chart, version, 
 // MetricsServerName is the HelmChartProxy installing metrics-server.
 func MetricsServerName(tc *caasv1alpha1.TenantCluster) string { return tc.Name + "-metrics-server" }
 
-// MetricsAddons renders, for a Konnectivity cluster, what kubectl top needs with full TLS
-// verification: kubelet-csr-approver (approves the kubelets' serving-certificate requests,
-// see kubeadmConfigTemplate) and metrics-server with its secure defaults. The approver only
-// approves nodes named <cluster>-worker-* whose IPs are inside the node subnet. nil without
-// Konnectivity: the API server couldn't reach metrics-server, and an unavailable aggregated
-// API breaks discovery (and namespace deletion) in the tenant.
+// MetricsAddons renders what kubectl top needs with full TLS verification: kubelet-csr-approver
+// (approves the kubelets' serving-certificate requests, see kubeadmConfigTemplate) and
+// metrics-server with its secure defaults. The approver only approves nodes named
+// <cluster>-worker-* whose IPs are inside the node subnet. The API server reaches
+// metrics-server (an aggregated API) through Konnectivity.
 func MetricsAddons(tc *caasv1alpha1.TenantCluster, net caasv1alpha1.TenantClusterNetworkSpec) []*unstructured.Unstructured {
-	if !tc.Spec.ControlPlane.Konnectivity {
-		return nil
-	}
 	approver := helmChartProxy(tc, tc.Name+"-kubelet-csr-approver", csrApproverRepo, "kubelet-csr-approver",
 		csrApproverVersion, "kubelet-csr-approver", fmt.Sprintf(`providerRegex: ^%s-worker-.+$
 providerIpPrefixes:
@@ -402,18 +398,16 @@ func kubeadmConfigTemplate(tc *caasv1alpha1.TenantCluster) *unstructured.Unstruc
 		},
 	}
 	spec := map[string]any{"joinConfiguration": join, "users": users}
-	if tc.Spec.ControlPlane.Konnectivity {
-		// The kubelet requests a serving certificate (with its IPs) from the cluster CA instead
-		// of self-signing one; kubelet-csr-approver approves it (MetricsAddons). Only takes
-		// effect on nodes created after this is set.
-		join["patches"] = map[string]any{"directory": kubeadmPatchDir}
-		spec["files"] = []any{map[string]any{
-			"path":        kubeletServingPatch,
-			"owner":       "root:root",
-			"permissions": "0644",
-			"content":     "serverTLSBootstrap: true\n",
-		}}
-	}
+	// The kubelet requests a serving certificate (with its IPs) from the cluster CA instead of
+	// self-signing one; kubelet-csr-approver approves it (MetricsAddons). Only takes effect on
+	// nodes created after this is set.
+	join["patches"] = map[string]any{"directory": kubeadmPatchDir}
+	spec["files"] = []any{map[string]any{
+		"path":        kubeletServingPatch,
+		"owner":       "root:root",
+		"permissions": "0644",
+		"content":     "serverTLSBootstrap: true\n",
+	}}
 	return obj(gvBootstrap, "KubeadmConfigTemplate", tc.Name+kubeadmConfigSuffix, ClusterNamespace(tc), map[string]any{
 		"template": map[string]any{"spec": spec},
 	})

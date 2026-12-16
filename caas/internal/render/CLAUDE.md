@@ -53,11 +53,17 @@ Cluster) carrying what every tenant needs: a ClusterRoleBinding granting
 without it kubectl logs/exec/port-forward fail with `Forbidden ... nodes/proxy`. Both CRS
 bundles share `resourceSet`.
 
-**Metrics stack (Konnectivity clusters only).** With `controlPlane.konnectivity`, the worker
+**Konnectivity, always.** `ControlPlane` always adds Kamaji's Konnectivity addon (server on
+`KonnectivityPort` 8132, agent DaemonSet). The API server runs on the management cluster and
+can't reach tenant pod/Service IPs without it: admission webhooks and aggregated APIs time out
+(a PrometheusRule write took 20s on a tenant without it). There is no opt-out.
+
+**Metrics stack.** The worker
 KubeadmConfigTemplate writes `/etc/kubeadm/patches/kubeletconfiguration+merge.yaml`
 (`serverTLSBootstrap: true`) and points `joinConfiguration.patches` at it, so kubelets get CA-signed
 serving certs with their IPs (new nodes only). `MetricsAddons` adds two CAAPH HelmChartProxies:
 kubelet-csr-approver (approves `kubelet-serving` CSRs for `<cluster>-worker-*` nodes with IPs in the
 node subnet; the controller-manager never auto-approves those) and metrics-server with secure
-defaults (no `--kubelet-insecure-tls`). Not installed without Konnectivity: an unreachable
-aggregated API breaks discovery and namespace deletion in the tenant.
+defaults (no `--kubelet-insecure-tls`), which the API server reaches through Konnectivity.
+Nodes created before serving certs were enabled keep self-signed ones until they're replaced
+(roll the MachineDeployment); metrics-server can't scrape them until then.
