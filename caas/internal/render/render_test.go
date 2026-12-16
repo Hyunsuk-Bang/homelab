@@ -171,7 +171,7 @@ func TestLoadBalancer(t *testing.T) {
 		t.Fatalf("LoadBalancer objects = %v", objs)
 	}
 	cm, crs := objs[0], objs[1]
-	if cm.GetNamespace() != "demo" || crs.GetNamespace() != "demo" {
+	if ns := ClusterNamespace(tc); cm.GetNamespace() != ns || crs.GetNamespace() != ns {
 		t.Errorf("namespaces = %s, %s", cm.GetNamespace(), crs.GetNamespace())
 	}
 	data, _, _ := unstructured.NestedString(cm.Object, "data", "cilium-lb.yaml")
@@ -275,5 +275,18 @@ func TestMetricsAddonsNeedKonnectivity(t *testing.T) {
 	}
 	if args, _, _ := unstructured.NestedStringMap(kct.Object, "spec", "template", "spec", "joinConfiguration", "nodeRegistration", "kubeletExtraArgs"); args["provider-id"] == "" {
 		t.Error("existing kubelet args lost")
+	}
+}
+
+func TestClusterNamespace(t *testing.T) {
+	tc := &caasv1alpha1.TenantCluster{}
+	tc.Name = "monitoring"
+	if got := ClusterNamespace(tc); got != "cluster-monitoring" {
+		t.Errorf("new cluster: got %q, want cluster-monitoring", got)
+	}
+	// A cluster keeps the namespace it already has, including pre-prefix ones named after it.
+	tc.Status.Namespace = "monitoring"
+	if got := ClusterNamespace(tc); got != "monitoring" {
+		t.Errorf("recorded namespace: got %q, want monitoring", got)
 	}
 }

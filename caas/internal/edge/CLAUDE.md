@@ -11,7 +11,7 @@ connection registry.
 2. In the tenant, the app's Service is `type: LoadBalancer`, and an HTTPRoute attaches to the
    Gateway `caas-edge/edge` (GatewayClass `caas-edge`, controller `caas.hbang.io/edge`) with
    its hostnames and backendRefs.
-3. The edge writes into the tenant's management namespace (`<cluster>`): an HTTPRoute on the
+3. The edge writes into the tenant's management namespace (`cluster-<name>`, or older clusters' `<name>`): an HTTPRoute on the
    management Gateway (`--edge-gateway`) with the granted hostnames and copied `matches`, and per
    backend Service+port a selectorless Service plus an EndpointSlice holding the Service's live
    LoadBalancer IP. Endpoints are `ready` only while the tenant is reachable and the Service has

@@ -77,11 +77,11 @@ func TestEdgeEndToEnd(t *testing.T) {
 	go func() { _ = mgr.Start(ctx) }()
 
 	// Management side: what the TenantCluster reconciler would have made.
-	must(t, mc.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "hbang", Labels: map[string]string{
+	must(t, mc.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "cluster-hbang", Labels: map[string]string{
 		caasv1alpha1.LabelCluster: "hbang", caasv1alpha1.LabelControlNamespace: "default",
 	}}}))
 	must(t, mc.Create(ctx, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "hbang-kubeconfig", Namespace: "hbang"},
+		ObjectMeta: metav1.ObjectMeta{Name: "hbang-kubeconfig", Namespace: "cluster-hbang"},
 		Data:       map[string][]byte{"value": kubeconfigFor(t, tenantCfg)},
 	}))
 	tc := &caasv1alpha1.TenantCluster{
@@ -129,7 +129,7 @@ func TestEdgeEndToEnd(t *testing.T) {
 	eventually(t, "management HTTPRoute published", func() error {
 		pub := &unstructured.Unstructured{}
 		pub.SetGroupVersionKind(edge.GVKHTTPRoute)
-		if err := mc.Get(ctx, types.NamespacedName{Namespace: "hbang", Name: "edge-app-web"}, pub); err != nil {
+		if err := mc.Get(ctx, types.NamespacedName{Namespace: "cluster-hbang", Name: "edge-app-web"}, pub); err != nil {
 			return err
 		}
 		hosts, _, _ := unstructured.NestedStringSlice(pub.Object, "spec", "hostnames")
@@ -141,7 +141,7 @@ func TestEdgeEndToEnd(t *testing.T) {
 	sliceIs := func(ip string, wantReady bool) func() error {
 		return func() error {
 			s := &discoveryv1.EndpointSlice{}
-			if err := mc.Get(ctx, types.NamespacedName{Namespace: "hbang", Name: "edge-app-web-8080"}, s); err != nil {
+			if err := mc.Get(ctx, types.NamespacedName{Namespace: "cluster-hbang", Name: "edge-app-web-8080"}, s); err != nil {
 				return err
 			}
 			if len(s.Endpoints) != 1 || s.Endpoints[0].Addresses[0] != ip ||
@@ -185,7 +185,7 @@ func TestEdgeEndToEnd(t *testing.T) {
 	eventually(t, "ungranted route refused", routeCondition(ctx, tcl, "app", "evil", "Accepted", metav1.ConditionFalse))
 	pub := &unstructured.Unstructured{}
 	pub.SetGroupVersionKind(edge.GVKHTTPRoute)
-	if err := mc.Get(ctx, types.NamespacedName{Namespace: "hbang", Name: "edge-app-evil"}, pub); err == nil {
+	if err := mc.Get(ctx, types.NamespacedName{Namespace: "cluster-hbang", Name: "edge-app-evil"}, pub); err == nil {
 		t.Error("an ungranted route must not be published")
 	}
 
@@ -195,7 +195,7 @@ func TestEdgeEndToEnd(t *testing.T) {
 	must(t, mc.Update(ctx, tc))
 	eventually(t, "published objects pruned", func() error {
 		svcs := &corev1.ServiceList{}
-		if err := mc.List(ctx, svcs, client.InNamespace("hbang"), client.MatchingLabels{edge.LabelManagedBy: edge.ManagedBy}); err != nil {
+		if err := mc.List(ctx, svcs, client.InNamespace("cluster-hbang"), client.MatchingLabels{edge.LabelManagedBy: edge.ManagedBy}); err != nil {
 			return err
 		}
 		if len(svcs.Items) != 0 {

@@ -330,6 +330,10 @@ spec:
         required:
         - spec
         type: object
+        x-kubernetes-validations:
+        - message: 'name must be at most 55 characters: the cluster''s management
+            namespace is cluster-<name>'
+          rule: size(self.metadata.name) <= 55
     served: true
     storage: true
     subresources:

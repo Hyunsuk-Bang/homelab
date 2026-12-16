@@ -7,8 +7,9 @@ vendor CAPI/capmox/Kamaji Go types). The controller server-side-applies what the
 Objects: credentials Secret, KamajiControlPlane, Cluster, ProxmoxCluster, per worker pool
 a KubeadmConfigTemplate / ProxmoxMachineTemplate / MachineDeployment, and the Cilium CAAPH
 `HelmChartProxy` (`CNI`). All placed in the
-per-cluster namespace via `ClusterNamespace(tc)` (= cluster name) — the single source of
-truth the controller and web UI also use.
+per-cluster namespace via `ClusterNamespace(tc)` — `status.namespace` if recorded, else
+`cluster-<name>` (clusters created before the prefix keep their namespace named after the
+cluster) — the single source of truth the controller and web UI also use.
 
 **Three invariants validated against the live homelab — do not regress** (see
 `_docs/TROUBLESHOOTING-initial-cluster.md`):

@@ -101,6 +101,9 @@ func (r *TenantClusterReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	r.setCond(tc, caasv1alpha1.ConditionVLANAllocated, metav1.ConditionTrue, "Allocated",
 		fmt.Sprintf("VLAN %d, node subnet %s (TenantClusterNetwork %s)", net.VLAN, net.NodeSubnet, tcn.Name))
 
+	if err := r.adoptLegacyNamespace(ctx, tc); err != nil {
+		return ctrl.Result{}, err
+	}
 	nsName := render.ClusterNamespace(tc)
 	if err := r.ensureNamespace(ctx, tc, nsName); err != nil {
 		r.setCond(tc, caasv1alpha1.ConditionReady, metav1.ConditionFalse, "NamespaceError", err.Error())
@@ -303,6 +306,9 @@ func (r *TenantClusterReconciler) reconcileDelete(ctx context.Context, tc *caasv
 		return ctrl.Result{}, nil
 	}
 	tc.Status.Phase = caasv1alpha1.PhaseDeleting
+	if err := r.adoptLegacyNamespace(ctx, tc); err != nil {
+		return ctrl.Result{}, err
+	}
 	nsName := render.ClusterNamespace(tc)
 
 	if err := r.orphanHelmProxies(ctx, nsName); err != nil {
@@ -327,14 +333,17 @@ func (r *TenantClusterReconciler) reconcileDelete(ctx context.Context, tc *caasv
 
 	ns := &corev1.Namespace{}
 	switch err := r.Get(ctx, types.NamespacedName{Name: nsName}, ns); {
-	case err == nil:
-		if r.ownsNamespace(ns, tc) && ns.DeletionTimestamp == nil {
+	case err == nil && r.ownsNamespace(ns, tc):
+		if ns.DeletionTimestamp == nil {
 			if e := r.Delete(ctx, ns); e != nil && !apierrors.IsNotFound(e) {
 				return ctrl.Result{}, e
 			}
 		}
 		_ = r.updateStatus(ctx, tc)
 		return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
+	case err == nil:
+		// Not ours (the cluster failed before creating its namespace, e.g. on a name clash):
+		// never delete it, and don't wait for it either, or the delete would hang forever.
 	case !apierrors.IsNotFound(err):
 		return ctrl.Result{}, err
 	}
@@ -406,6 +415,28 @@ func (r *TenantClusterReconciler) ensureNamespace(ctx context.Context, tc *caasv
 		return fmt.Errorf("namespace %q already exists and is not owned by this cluster", name)
 	}
 	return nil
+}
+
+// adoptLegacyNamespace keeps clusters created before the "cluster-" prefix in their namespace
+// (named after the cluster) when status.namespace is empty, e.g. after the TenantCluster was
+// re-created from Git. It only adopts a namespace carrying this cluster's ownership labels;
+// otherwise render.ClusterNamespace picks "cluster-<name>".
+func (r *TenantClusterReconciler) adoptLegacyNamespace(ctx context.Context, tc *caasv1alpha1.TenantCluster) error {
+	if tc.Status.Namespace != "" {
+		return nil
+	}
+	ns := &corev1.Namespace{}
+	switch err := r.Get(ctx, types.NamespacedName{Name: tc.Name}, ns); {
+	case err == nil:
+		if r.ownsNamespace(ns, tc) {
+			tc.Status.Namespace = tc.Name
+		}
+		return nil
+	case apierrors.IsNotFound(err):
+		return nil
+	default:
+		return err
+	}
 }
 
 func (r *TenantClusterReconciler) ownsNamespace(ns *corev1.Namespace, tc *caasv1alpha1.TenantCluster) bool {

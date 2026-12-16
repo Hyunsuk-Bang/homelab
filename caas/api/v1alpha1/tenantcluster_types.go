@@ -248,6 +248,7 @@ type TenantClusterStatus struct {
 // +kubebuilder:printcolumn:name="Endpoint",type=string,JSONPath=`.status.controlPlaneEndpoint`
 // +kubebuilder:printcolumn:name="Workers",type=string,JSONPath=`.status.observedWorkers.ready`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
+// +kubebuilder:validation:XValidation:rule="size(self.metadata.name) <= 55",message="name must be at most 55 characters: the cluster's management namespace is cluster-<name>"
 
 // TenantCluster is the Schema for the tenantclusters API.
 type TenantCluster struct {

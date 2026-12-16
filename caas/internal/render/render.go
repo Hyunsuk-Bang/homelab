@@ -73,12 +73,21 @@ const (
 	HelmChartProxyNameLabel = "helmreleaseproxy.addons.cluster.x-k8s.io/helmchartproxy-name"
 )
 
+// NamespacePrefix starts the name of every new cluster's management namespace, so a cluster
+// name can't collide with a namespace that already exists on the management cluster (e.g. a
+// cluster named "monitoring").
+const NamespacePrefix = "cluster-"
+
 // ClusterNamespace is the dedicated namespace the operator creates for a cluster's
-// CAPI bundle, credentials and kubeconfig. It is derived from the cluster name so
-// the controller, renderer and web UI all agree on one value. The TenantCluster
-// object itself lives in the control namespace, not here.
+// CAPI bundle, credentials and kubeconfig: the one recorded in status.namespace, or
+// "cluster-<name>" for a new cluster. Clusters created before the prefix keep the
+// namespace they have (named after the cluster; the controller re-adopts it by its ownership
+// labels if status is lost). The TenantCluster object itself lives in the control namespace.
 func ClusterNamespace(tc *caasv1alpha1.TenantCluster) string {
-	return tc.Name
+	if tc.Status.Namespace != "" {
+		return tc.Status.Namespace
+	}
+	return NamespacePrefix + tc.Name
 }
 
 // CredentialsSecretName is the capmox credentials secret name for a cluster.
