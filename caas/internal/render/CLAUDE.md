@@ -27,7 +27,7 @@ Worker VMs get only the boot disk (`disks.bootVolume`); there is no per-pool dat
 post-boot script. The `KubeadmConfigTemplate` is identical for all pools — one shared
 `<cluster>-worker`.
 
-**Cluster labels → CAAPH.** `Cluster` carries `ClusterLabels(tc)`: the TenantCluster's labels
+**Cluster labels → CAAPH.** `Cluster` carries the TenantCluster's labels
 minus `app.kubernetes.io/instance` / `argocd.argoproj.io/*` / `caas.hbang.io/*` (ArgoCD's
 tracking label would make ArgoCD prune the Cluster), plus `caas.hbang.io/cluster=<name>`.
 `CNI` renders a HelmChartProxy (`<name>-cilium`, chart `cilium` `ciliumVersion` — bump to upgrade

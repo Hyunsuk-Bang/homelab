@@ -55,160 +55,6 @@ func baseRule(name, ruleset string, idx int, action string) unifi.FirewallRule {
 	}
 }
 
-func (u *Unifi) ensureFirewall(ctx context.Context, spec Spec) (string, error) {
-	u.fwMu.Lock()
-	defer u.fwMu.Unlock()
-
-	fw, err := u.classic(ctx)
-	if err != nil {
-		return "", err
-	}
-	groups, err := listGroups(ctx, fw)
-	if err != nil {
-		return "", err
-	}
-	private, err := ensureGroup(ctx, fw, groups, fwGroupPrivate, privateRanges, true)
-	if err != nil {
-		return "", err
-	}
-	subnets, err := ensureGroup(ctx, fw, groups, fwGroupSubnets, []string{spec.Subnet}, false)
-	if err != nil {
-		return "", err
-	}
-	lb := findGroup(groups, fwGroupLB)
-	if spec.LoadBalancerRange != "" {
-		if lb, err = ensureGroup(ctx, fw, groups, fwGroupLB, []string{spec.LoadBalancerRange}, false); err != nil {
-			return "", err
-		}
-	}
-
-	rules, err := listRules(ctx, fw)
-	if err != nil {
-		return "", err
-	}
-	src := []string{subnets.ID}
-
-	established := baseRule(fwRuleEstablished, rulesetLanIn, fwIdxEstablished, "accept")
-	established.StateEstablished, established.StateRelated = true, true
-	want := []unifi.FirewallRule{established}
-
-	if lb != nil {
-		r := baseRule(fwRuleAllowLB, rulesetLanIn, fwIdxAllowLB, "accept")
-		r.SrcFirewallGroupIDs, r.DstFirewallGroupIDs = src, []string{lb.ID}
-		want = append(want, r)
-	}
-
-	used := map[int]bool{}
-	for _, r := range rules {
-		used[r.RuleIndex] = true
-	}
-	for _, t := range spec.Isolation.AllowInternal {
-		r := baseRule(fwRuleAllowTo+targetKey(t), rulesetLanIn, 0, "accept")
-		r.SrcFirewallGroupIDs, r.DstAddress = src, t.CIDR
-		r.Protocol, r.DstPort = ruleProtocol(t), joinPorts(t.Ports)
-		if cur := findRule(rules, r.Name); cur != nil {
-			r.RuleIndex = cur.RuleIndex
-		} else {
-			for i := fwIdxAllowToMin; i <= fwIdxAllowToMax; i++ {
-				if !used[i] {
-					r.RuleIndex, used[i] = i, true
-					break
-				}
-			}
-			if r.RuleIndex == 0 {
-				return "", fmt.Errorf("no free rule index in %d-%d for %s", fwIdxAllowToMin, fwIdxAllowToMax, r.Name)
-			}
-		}
-		want = append(want, r)
-	}
-
-	drop := baseRule(fwRuleDropPrivate, rulesetLanIn, fwIdxDropPrivate, "drop")
-	drop.SrcFirewallGroupIDs, drop.DstFirewallGroupIDs = src, []string{private.ID}
-	gw := baseRule(fwRuleDropGateway, rulesetLanLocal, fwIdxDropGateway, "drop")
-	gw.SrcFirewallGroupIDs = src
-	want = append(want, drop, gw)
-
-	for i := range want {
-		if err := ensureRule(ctx, fw, rules, want[i]); err != nil {
-			return "", err
-		}
-	}
-	return "firewall: isolated", nil
-}
-
-func (u *Unifi) removeFirewall(ctx context.Context, spec Spec) error {
-	u.fwMu.Lock()
-	defer u.fwMu.Unlock()
-	log := logf.FromContext(ctx)
-
-	fw, err := u.classic(ctx)
-	if err != nil {
-		return err
-	}
-	groups, err := listGroups(ctx, fw)
-	if err != nil {
-		return err
-	}
-	subnets, lb := findGroup(groups, fwGroupSubnets), findGroup(groups, fwGroupLB)
-
-	var restSubnets []string
-	if subnets != nil {
-		restSubnets = without(subnets.Members, spec.Subnet)
-	}
-	if len(restSubnets) == 0 {
-		rules, err := listRules(ctx, fw)
-		if err != nil {
-			return err
-		}
-		for _, r := range rules {
-			if ownedRule(r.Name) {
-				if err := deleted(ctx, "firewall rule", r.ID, fw.FirewallRule(r.ID).Delete(ctx)); err != nil {
-					return err
-				}
-			}
-		}
-		for _, g := range groups {
-			if ownedGroup(g.Name) {
-				if err := deleted(ctx, "firewall group", g.ID, fw.FirewallGroup(g.ID).Delete(ctx)); err != nil {
-					return err
-				}
-			}
-		}
-		log.Info("unifi: last tenant removed, deleted caas firewall rules and groups")
-		return nil
-	}
-
-	if lb != nil && spec.LoadBalancerRange != "" {
-		switch rest := without(lb.Members, spec.LoadBalancerRange); {
-		case len(rest) == 0:
-			rules, err := listRules(ctx, fw)
-			if err != nil {
-				return err
-			}
-			if r := findRule(rules, fwRuleAllowLB); r != nil {
-				if err := deleted(ctx, "firewall rule", r.ID, fw.FirewallRule(r.ID).Delete(ctx)); err != nil {
-					return err
-				}
-			}
-			if err := deleted(ctx, "firewall group", lb.ID, fw.FirewallGroup(lb.ID).Delete(ctx)); err != nil {
-				return err
-			}
-		case len(rest) != len(lb.Members):
-			lb.Members = rest
-			if err := putGroup(ctx, fw, lb); err != nil {
-				return err
-			}
-		}
-	}
-	if len(restSubnets) != len(subnets.Members) {
-		subnets.Members = restSubnets
-		if err := putGroup(ctx, fw, subnets); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func ensureGroup(ctx context.Context, fw *unifi.ClassicClient, groups []unifi.FirewallGroup, name string,
 	members []string, exact bool) (*unifi.FirewallGroup, error) {
 	g := findGroup(groups, name)
@@ -245,47 +91,19 @@ func putGroup(ctx context.Context, fw *unifi.ClassicClient, g *unifi.FirewallGro
 	return nil
 }
 
-func ensureRule(ctx context.Context, fw *unifi.ClassicClient, rules []unifi.FirewallRule, want unifi.FirewallRule) error {
-	for _, r := range rules {
-		if r.RuleIndex == want.RuleIndex && r.Ruleset == want.Ruleset && r.Name != want.Name && !ownedRule(r.Name) {
-			return fmt.Errorf("rule index %d in %s is taken by unmanaged rule %q", want.RuleIndex, want.Ruleset, r.Name)
-		}
-	}
-	cur := findRule(rules, want.Name)
-	if cur == nil {
-		if _, err := fw.CreateFirewallRule(ctx, &want); err != nil {
-			return fmt.Errorf("create rule %s: %w", want.Name, err)
-		}
-		logf.FromContext(ctx).Info("unifi: created firewall rule", "name", want.Name, "ruleset", want.Ruleset, "index", want.RuleIndex)
-		return nil
-	}
-	want.ID = cur.ID
-	if sameRule(cur, &want) {
-		return nil
-	}
-	if err := fw.FirewallRule(cur.ID).Update(ctx, &want); err != nil {
-		return fmt.Errorf("update rule %s: %w", want.Name, err)
-	}
-	logf.FromContext(ctx).Info("unifi: updated firewall rule", "name", want.Name)
-	return nil
-}
-
-func sameRule(a, b *unifi.FirewallRule) bool {
-	return a.Ruleset == b.Ruleset && a.RuleIndex == b.RuleIndex && a.Action == b.Action &&
-		a.Enabled == b.Enabled && a.Protocol == b.Protocol && a.ProtocolMatchExcepted == b.ProtocolMatchExcepted &&
-		a.StateEstablished == b.StateEstablished && a.StateRelated == b.StateRelated &&
-		a.StateNew == b.StateNew && a.StateInvalid == b.StateInvalid &&
-		sameSet(a.SrcFirewallGroupIDs, b.SrcFirewallGroupIDs) && sameSet(a.DstFirewallGroupIDs, b.DstFirewallGroupIDs) &&
-		a.SrcAddress == b.SrcAddress && a.DstAddress == b.DstAddress && a.DstPort == b.DstPort &&
-		a.SrcNetworkconfID == b.SrcNetworkconfID && a.DstNetworkconfID == b.DstNetworkconfID
-}
-
 func (u *Unifi) classic(ctx context.Context) (*unifi.ClassicClient, error) {
-	site, err := u.legacySite(ctx)
-	if err != nil {
-		return nil, err
+	u.siteMu.Lock()
+	defer u.siteMu.Unlock()
+	if u.siteName == "" {
+		ref := u.cfg.Site
+		if ref == "" {
+			ref = "default"
+		}
+		if _, err := u.resolveSiteLocked(ctx, ref); err != nil {
+			return nil, err
+		}
 	}
-	return u.api.Classic(site), nil
+	return u.api.Classic(u.siteName), nil
 }
 
 func listGroups(ctx context.Context, fw *unifi.ClassicClient) ([]unifi.FirewallGroup, error) {
@@ -328,42 +146,6 @@ func findRule(rules []unifi.FirewallRule, name string) *unifi.FirewallRule {
 		}
 	}
 	return nil
-}
-
-func targetKey(t Target) string {
-	k := strings.ReplaceAll(t.CIDR, "/", "-") + "-" + string(orAny(t.Protocol))
-	if p := joinPorts(t.Ports); p != "" {
-		k += "-" + strings.ReplaceAll(p, ",", "_")
-	}
-	return k
-}
-
-func ruleProtocol(t Target) string {
-	switch t.Protocol {
-	case ProtocolTCP:
-		return "tcp"
-	case ProtocolUDP:
-		return "udp"
-	}
-	if len(t.Ports) > 0 {
-		return "tcp_udp"
-	}
-	return "all"
-}
-
-func orAny(p Protocol) Protocol {
-	if p == "" {
-		return ProtocolAny
-	}
-	return p
-}
-
-func joinPorts(ports []int) string {
-	s := make([]string, len(ports))
-	for i, p := range ports {
-		s[i] = fmt.Sprint(p)
-	}
-	return strings.Join(s, ",")
 }
 
 func without(list []string, drop string) []string {

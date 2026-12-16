@@ -23,25 +23,6 @@ func covers(g, h string) bool {
 	return len(h) > len(suffix) && strings.HasSuffix(h, suffix)
 }
 
-// granted splits hostnames into those some grant covers and those none does.
-func granted(grants, hostnames []string) (ok, denied []string) {
-	for _, h := range hostnames {
-		allowed := false
-		for _, g := range grants {
-			if covers(g, h) {
-				allowed = true
-				break
-			}
-		}
-		if allowed {
-			ok = append(ok, h)
-		} else {
-			denied = append(denied, h)
-		}
-	}
-	return ok, denied
-}
-
 // ResolveGrants decides which hostnames each TenantCluster may publish. A hostname granted to
 // more than one cluster belongs to the oldest (creation time, then namespace/name), the same
 // rule TenantClusterNetwork uses for conflicts; the others list it in lost. Overlapping but

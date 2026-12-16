@@ -3,6 +3,7 @@ package edge
 import (
 	"fmt"
 	"net"
+	"slices"
 	"sort"
 	"strings"
 
@@ -114,7 +115,14 @@ func Build(cfg Config, t Tenant) Plan {
 
 		// Hostnames: only granted ones are published; a route without hostnames would match
 		// every name on the edge, so it is refused.
-		ok, denied := granted(t.Grants, r.Hostnames)
+		var ok, denied []string
+		for _, h := range r.Hostnames {
+			if slices.ContainsFunc(t.Grants, func(g string) bool { return covers(g, h) }) {
+				ok = append(ok, h)
+			} else {
+				denied = append(denied, h)
+			}
+		}
 		switch {
 		case len(r.Hostnames) == 0:
 			res.AcceptedReason = ReasonNotAllowedByListeners
@@ -136,11 +144,30 @@ func Build(cfg Config, t Tenant) Plan {
 		var problems, ignored []string
 		for _, rule := range r.Rules {
 			for _, f := range rule.Ignored {
-				ignored = appendUnique(ignored, f)
+				if !slices.Contains(ignored, f) {
+					ignored = append(ignored, f)
+				}
 			}
 			var refs []any
 			for _, b := range rule.Backends {
-				name, reason, msg := resolve(t, r.Namespace, b)
+				var reason, msg string
+				svc, found := t.Services[types.NamespacedName{Namespace: r.Namespace, Name: b.Name}]
+				switch {
+				case (b.Group != "" && b.Group != "core") || b.Kind != "Service":
+					reason, msg = ReasonInvalidKind, fmt.Sprintf("Backend %s is a %s; the edge only supports Services.", b.Name, b.Kind)
+				case b.Namespace != "" && b.Namespace != r.Namespace:
+					reason, msg = ReasonRefNotPermitted, fmt.Sprintf("Backend %s/%s is in another namespace; the edge only supports Services in the route's namespace.", b.Namespace, b.Name)
+				case !found:
+					reason, msg = ReasonBackendNotFound, fmt.Sprintf("Service %s not found.", b.Name)
+				case b.Port == 0:
+					reason, msg = ReasonBackendNotFound, fmt.Sprintf("Backend %s has no port; set backendRefs[].port.", b.Name)
+				case !slices.Contains(svc.Ports, b.Port):
+					reason, msg = ReasonBackendNotFound, fmt.Sprintf("Service %s has no port %d.", b.Name, b.Port)
+				case svc.Type != corev1.ServiceTypeLoadBalancer:
+					reason, msg = ReasonUnsupportedBackend, fmt.Sprintf("Service %s is type %s; the edge reaches tenants through LoadBalancer IPs, so make it type LoadBalancer.", b.Name, svc.Type)
+				case len(svc.LoadBalancerIPs) == 0:
+					reason, msg = ReasonUnsupportedBackend, fmt.Sprintf("Service %s has no LoadBalancer IP yet.", b.Name)
+				}
 				if reason != "" {
 					if res.ResolvedReason == "" {
 						res.ResolvedReason = reason
@@ -148,6 +175,7 @@ func Build(cfg Config, t Tenant) Plan {
 					problems = append(problems, msg)
 					continue
 				}
+				name := objectName("edge", r.Namespace, b.Name, fmt.Sprint(b.Port))
 				key := backendKey{types.NamespacedName{Namespace: r.Namespace, Name: b.Name}, b.Port}
 				if _, seen := backends[key]; !seen {
 					backends[key] = name
@@ -185,7 +213,33 @@ func Build(cfg Config, t Tenant) Plan {
 
 		if res.Accepted && len(rules) > 0 {
 			res.Published = true
-			plan.Objects = append(plan.Objects, publishedRoute(cfg, t, r, res.Hostnames, rules))
+			hostnames := make([]any, len(res.Hostnames))
+			for i, h := range res.Hostnames {
+				hostnames[i] = h
+			}
+			u := &unstructured.Unstructured{Object: map[string]any{
+				"metadata": map[string]any{
+					"name":      objectName("edge", r.Namespace, r.Name),
+					"namespace": t.Namespace,
+					"labels":    labels(t),
+					"annotations": map[string]any{
+						"caas.hbang.io/edge-source": r.Namespace + "/" + r.Name,
+					},
+				},
+				"spec": map[string]any{
+					"parentRefs": []any{map[string]any{
+						"group":     gatewayGroup,
+						"kind":      "Gateway",
+						"namespace": cfg.GatewayNamespace,
+						"name":      cfg.GatewayName,
+					}},
+					"hostnames": hostnames,
+					"rules":     rules,
+				},
+			}}
+			u.SetGroupVersionKind(GVKHTTPRoute)
+			u.SetGroupVersionKind(GVKHTTPRoute)
+			plan.Objects = append(plan.Objects, u)
 		}
 		plan.Routes = append(plan.Routes, res)
 	}
@@ -198,54 +252,52 @@ func Build(cfg Config, t Tenant) Plan {
 	for _, k := range keys {
 		svc := t.Services[k.svc]
 		name := backends[k]
-		plan.Objects = append(plan.Objects,
-			backendService(t, name, k.port),
-			backendEndpoints(t, name, k.port, svc.LoadBalancerIPs, svc.Ready && t.Reachable))
+		svcObj := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "v1",
+			"kind":       "Service",
+			"metadata": map[string]any{
+				"name":      name,
+				"namespace": t.Namespace,
+				"labels":    labels(t),
+			},
+			// No selector: the EndpointSlice below is the only source of endpoints.
+			"spec": map[string]any{
+				"ports": []any{map[string]any{"name": "http", "port": int64(k.port), "protocol": "TCP"}},
+			},
+		}}
+		addressType := "IPv4"
+		endpoints := []any{} // required field: an empty list, never null
+		for _, ip := range svc.LoadBalancerIPs {
+			parsed := net.ParseIP(ip)
+			if parsed == nil {
+				continue
+			}
+			if parsed.To4() == nil {
+				addressType = "IPv6"
+			}
+			endpoints = append(endpoints, map[string]any{
+				"addresses":  []any{ip},
+				"conditions": map[string]any{"ready": svc.Ready && t.Reachable},
+			})
+		}
+		l := labels(t)
+		l["kubernetes.io/service-name"] = name
+		l["endpointslice.kubernetes.io/managed-by"] = EndpointSliceManager
+		epsObj := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "discovery.k8s.io/v1",
+			"kind":       "EndpointSlice",
+			"metadata": map[string]any{
+				"name":      name,
+				"namespace": t.Namespace,
+				"labels":    l,
+			},
+			"addressType": addressType,
+			"ports":       []any{map[string]any{"name": "http", "port": int64(k.port), "protocol": "TCP"}},
+			"endpoints":   endpoints,
+		}}
+		plan.Objects = append(plan.Objects, svcObj, epsObj)
 	}
 	return plan
-}
-
-// resolve checks one backendRef and returns the management Service name for it, or a Gateway
-// API reason and a message saying how to fix it.
-func resolve(t Tenant, routeNS string, b BackendRef) (name, reason, msg string) {
-	if (b.Group != "" && b.Group != "core") || b.Kind != "Service" {
-		return "", ReasonInvalidKind, fmt.Sprintf("Backend %s is a %s; the edge only supports Services.", b.Name, b.Kind)
-	}
-	if b.Namespace != "" && b.Namespace != routeNS {
-		return "", ReasonRefNotPermitted, fmt.Sprintf("Backend %s/%s is in another namespace; the edge only supports Services in the route's namespace.", b.Namespace, b.Name)
-	}
-	svc, ok := t.Services[types.NamespacedName{Namespace: routeNS, Name: b.Name}]
-	switch {
-	case !ok:
-		return "", ReasonBackendNotFound, fmt.Sprintf("Service %s not found.", b.Name)
-	case b.Port == 0:
-		return "", ReasonBackendNotFound, fmt.Sprintf("Backend %s has no port; set backendRefs[].port.", b.Name)
-	case !hasPort(svc.Ports, b.Port):
-		return "", ReasonBackendNotFound, fmt.Sprintf("Service %s has no port %d.", b.Name, b.Port)
-	case svc.Type != corev1.ServiceTypeLoadBalancer:
-		return "", ReasonUnsupportedBackend, fmt.Sprintf("Service %s is type %s; the edge reaches tenants through LoadBalancer IPs, so make it type LoadBalancer.", b.Name, svc.Type)
-	case len(svc.LoadBalancerIPs) == 0:
-		return "", ReasonUnsupportedBackend, fmt.Sprintf("Service %s has no LoadBalancer IP yet.", b.Name)
-	}
-	return objectName("edge", routeNS, b.Name, fmt.Sprint(b.Port)), "", ""
-}
-
-func hasPort(ports []int32, p int32) bool {
-	for _, x := range ports {
-		if x == p {
-			return true
-		}
-	}
-	return false
-}
-
-func appendUnique(list []string, s string) []string {
-	for _, x := range list {
-		if x == s {
-			return list
-		}
-	}
-	return append(list, s)
 }
 
 func labels(t Tenant) map[string]any {
@@ -254,88 +306,4 @@ func labels(t Tenant) map[string]any {
 		caasv1alpha1.LabelCluster:          t.Name,
 		caasv1alpha1.LabelControlNamespace: t.ControlNamespace,
 	}
-}
-
-func publishedRoute(cfg Config, t Tenant, r Route, hostnames []string, rules []any) *unstructured.Unstructured {
-	u := &unstructured.Unstructured{Object: map[string]any{
-		"metadata": map[string]any{
-			"name":      objectName("edge", r.Namespace, r.Name),
-			"namespace": t.Namespace,
-			"labels":    labels(t),
-			"annotations": map[string]any{
-				"caas.hbang.io/edge-source": r.Namespace + "/" + r.Name,
-			},
-		},
-		"spec": map[string]any{
-			"parentRefs": []any{map[string]any{
-				"group":     gatewayGroup,
-				"kind":      "Gateway",
-				"namespace": cfg.GatewayNamespace,
-				"name":      cfg.GatewayName,
-			}},
-			"hostnames": toAny(hostnames),
-			"rules":     rules,
-		},
-	}}
-	u.SetGroupVersionKind(GVKHTTPRoute)
-	return u
-}
-
-func backendService(t Tenant, name string, port int32) *unstructured.Unstructured {
-	u := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "v1",
-		"kind":       "Service",
-		"metadata": map[string]any{
-			"name":      name,
-			"namespace": t.Namespace,
-			"labels":    labels(t),
-		},
-		// No selector: the EndpointSlice below is the only source of endpoints.
-		"spec": map[string]any{
-			"ports": []any{map[string]any{"name": "http", "port": int64(port), "protocol": "TCP"}},
-		},
-	}}
-	return u
-}
-
-func backendEndpoints(t Tenant, name string, port int32, ips []string, ready bool) *unstructured.Unstructured {
-	addressType := "IPv4"
-	endpoints := []any{} // required field: an empty list, never null
-	for _, ip := range ips {
-		parsed := net.ParseIP(ip)
-		if parsed == nil {
-			continue
-		}
-		if parsed.To4() == nil {
-			addressType = "IPv6"
-		}
-		endpoints = append(endpoints, map[string]any{
-			"addresses":  []any{ip},
-			"conditions": map[string]any{"ready": ready},
-		})
-	}
-	l := labels(t)
-	l["kubernetes.io/service-name"] = name
-	l["endpointslice.kubernetes.io/managed-by"] = EndpointSliceManager
-	u := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "discovery.k8s.io/v1",
-		"kind":       "EndpointSlice",
-		"metadata": map[string]any{
-			"name":      name,
-			"namespace": t.Namespace,
-			"labels":    l,
-		},
-		"addressType": addressType,
-		"ports":       []any{map[string]any{"name": "http", "port": int64(port), "protocol": "TCP"}},
-		"endpoints":   endpoints,
-	}}
-	return u
-}
-
-func toAny(s []string) []any {
-	out := make([]any, len(s))
-	for i, v := range s {
-		out[i] = v
-	}
-	return out
 }

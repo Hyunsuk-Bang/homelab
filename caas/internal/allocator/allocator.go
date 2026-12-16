@@ -165,8 +165,15 @@ func Allocate(cfg Config, ref caasv1alpha1.ClusterReference, pin *caasv1alpha1.N
 		}
 		subnet = p
 	} else {
-		var ok bool
-		if subnet, ok = cfg.freeSubnet(usedNets); !ok {
+		base := v4(cfg.NodeSupernet.Addr())
+		step := uint32(1) << (32 - cfg.SubnetPrefix)
+		for i := range uint32(1) << (cfg.SubnetPrefix - cfg.NodeSupernet.Bits()) {
+			if p := netip.PrefixFrom(fromV4(base+i*step), cfg.SubnetPrefix); !firstOverlap(p, usedNets).IsValid() {
+				subnet = p
+				break
+			}
+		}
+		if !subnet.IsValid() {
 			return caasv1alpha1.TenantClusterNetworkSpec{}, ErrSubnetExhausted
 		}
 	}
@@ -174,19 +181,6 @@ func Allocate(cfg Config, ref caasv1alpha1.ClusterReference, pin *caasv1alpha1.N
 		return caasv1alpha1.TenantClusterNetworkSpec{}, fmt.Errorf("nodeSubnet %s overlaps reserved range %s", subnet, o)
 	}
 	return Build(cfg, ref, vlan, subnet), nil
-}
-
-func (c Config) freeSubnet(used []netip.Prefix) (netip.Prefix, bool) {
-	base := v4(c.NodeSupernet.Addr())
-	step := uint32(1) << (32 - c.SubnetPrefix)
-	count := uint32(1) << (c.SubnetPrefix - c.NodeSupernet.Bits())
-	for i := uint32(0); i < count; i++ {
-		p := netip.PrefixFrom(fromV4(base+i*step), c.SubnetPrefix)
-		if !firstOverlap(p, used).IsValid() {
-			return p, true
-		}
-	}
-	return netip.Prefix{}, false
 }
 
 func Build(cfg Config, ref caasv1alpha1.ClusterReference, vlan int, subnet netip.Prefix) caasv1alpha1.TenantClusterNetworkSpec {

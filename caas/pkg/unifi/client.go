@@ -111,7 +111,10 @@ func (uc *UnifiClient) Do(ctx context.Context, req *http.Request, out any) error
 			}
 		}
 		if e.Message == "" {
-			e.Body = truncate(strings.TrimSpace(string(raw)), 300)
+			e.Body = strings.TrimSpace(string(raw))
+			if len(e.Body) > 300 {
+				e.Body = e.Body[:300]
+			}
 		}
 		return e
 	}
@@ -159,11 +162,4 @@ func PrettyJSON(v any) string {
 		return fmt.Sprintf("<unprintable: %v>", err)
 	}
 	return string(b)
-}
-
-func truncate(s string, n int) string {
-	if len(s) > n {
-		return s[:n]
-	}
-	return s
 }

@@ -181,24 +181,6 @@ func InfraCluster(tc *caasv1alpha1.TenantCluster, net caasv1alpha1.TenantCluster
 	})
 }
 
-// ClusterLabels is the label set on the CAPI Cluster, which CAAPH HelmChartProxy selectors
-// match: the TenantCluster's own labels minus ArgoCD tracking and caas-internal keys
-// (copying ArgoCD's tracking label would make ArgoCD treat the Cluster as part of the
-// TenantCluster's app and prune it), plus caas.hbang.io/cluster=<name>.
-func ClusterLabels(tc *caasv1alpha1.TenantCluster) map[string]string {
-	out := map[string]string{}
-	for k, v := range tc.Labels {
-		if k == "app.kubernetes.io/instance" ||
-			strings.HasPrefix(k, "argocd.argoproj.io/") ||
-			strings.HasPrefix(k, "caas.hbang.io/") {
-			continue
-		}
-		out[k] = v
-	}
-	out[caasv1alpha1.LabelCluster] = tc.Name
-	return out
-}
-
 // Cluster renders the top-level CAPI Cluster wiring Kamaji + Proxmox together.
 func Cluster(tc *caasv1alpha1.TenantCluster, net caasv1alpha1.TenantClusterNetworkSpec) *unstructured.Unstructured {
 	u := obj(gvCore, "Cluster", tc.Name, ClusterNamespace(tc), map[string]any{
@@ -217,7 +199,15 @@ func Cluster(tc *caasv1alpha1.TenantCluster, net caasv1alpha1.TenantClusterNetwo
 			"name":       tc.Name,
 		},
 	})
-	u.SetLabels(ClusterLabels(tc))
+	// Never copy ArgoCD's tracking label: ArgoCD would then prune the Cluster as part of the TenantCluster's app.
+	labels := map[string]string{caasv1alpha1.LabelCluster: tc.Name}
+	for k, v := range tc.Labels {
+		if k != "app.kubernetes.io/instance" && !strings.HasPrefix(k, "argocd.argoproj.io/") &&
+			!strings.HasPrefix(k, "caas.hbang.io/") {
+			labels[k] = v
+		}
+	}
+	u.SetLabels(labels)
 	return u
 }
 
@@ -378,7 +368,56 @@ spec:
 func Workers(tc *caasv1alpha1.TenantCluster, net caasv1alpha1.TenantClusterNetworkSpec) []*unstructured.Unstructured {
 	out := []*unstructured.Unstructured{kubeadmConfigTemplate(tc)}
 	for _, p := range tc.Spec.Workers {
-		out = append(out, proxmoxMachineTemplate(tc, net, p), machineDeployment(tc, p))
+		out = append(out,
+			obj(gvInfra, "ProxmoxMachineTemplate", poolName(tc, p), ClusterNamespace(tc), map[string]any{
+				"template": map[string]any{
+					"spec": map[string]any{
+						"disks": map[string]any{
+							"bootVolume": map[string]any{"disk": "scsi0", "sizeGb": int64(p.DiskGiB)},
+						},
+						"format":    "raw",
+						"full":      true,
+						"memoryMiB": int64(p.MemoryMiB),
+						"network": map[string]any{
+							"default": map[string]any{
+								"bridge": "vmbr0",
+								"model":  "virtio",
+								"vlan":   int64(net.VLAN), // VLAN tag — without it the VM has no L2 path
+							},
+						},
+						"numCores":   int64(p.Cores),
+						"numSockets": int64(1),
+						"sourceNode": p.SourceNode,
+						"templateID": int64(p.TemplateID),
+					},
+				},
+			}),
+			obj(gvCore, "MachineDeployment", poolName(tc, p), ClusterNamespace(tc), map[string]any{
+				"clusterName": tc.Name,
+				"replicas":    int64(p.Replicas),
+				"selector":    map[string]any{"matchLabels": nil},
+				"template": map[string]any{
+					"metadata": map[string]any{
+						"labels": map[string]any{"node-role.kubernetes.io/node": ""},
+					},
+					"spec": map[string]any{
+						"clusterName": tc.Name,
+						"version":     tc.Spec.KubernetesVersion,
+						"bootstrap": map[string]any{
+							"configRef": map[string]any{
+								"apiVersion": gvBootstrap,
+								"kind":       "KubeadmConfigTemplate",
+								"name":       tc.Name + kubeadmConfigSuffix,
+							},
+						},
+						"infrastructureRef": map[string]any{
+							"apiVersion": gvInfra,
+							"kind":       "ProxmoxMachineTemplate",
+							"name":       poolName(tc, p),
+						},
+					},
+				},
+			}))
 	}
 	return out
 }
@@ -410,61 +449,6 @@ func kubeadmConfigTemplate(tc *caasv1alpha1.TenantCluster) *unstructured.Unstruc
 	}}
 	return obj(gvBootstrap, "KubeadmConfigTemplate", tc.Name+kubeadmConfigSuffix, ClusterNamespace(tc), map[string]any{
 		"template": map[string]any{"spec": spec},
-	})
-}
-
-func proxmoxMachineTemplate(tc *caasv1alpha1.TenantCluster, net caasv1alpha1.TenantClusterNetworkSpec, p caasv1alpha1.WorkerPool) *unstructured.Unstructured {
-	return obj(gvInfra, "ProxmoxMachineTemplate", poolName(tc, p), ClusterNamespace(tc), map[string]any{
-		"template": map[string]any{
-			"spec": map[string]any{
-				"disks": map[string]any{
-					"bootVolume": map[string]any{"disk": "scsi0", "sizeGb": int64(p.DiskGiB)},
-				},
-				"format":    "raw",
-				"full":      true,
-				"memoryMiB": int64(p.MemoryMiB),
-				"network": map[string]any{
-					"default": map[string]any{
-						"bridge": "vmbr0",
-						"model":  "virtio",
-						"vlan":   int64(net.VLAN), // VLAN tag — without it the VM has no L2 path
-					},
-				},
-				"numCores":   int64(p.Cores),
-				"numSockets": int64(1),
-				"sourceNode": p.SourceNode,
-				"templateID": int64(p.TemplateID),
-			},
-		},
-	})
-}
-
-func machineDeployment(tc *caasv1alpha1.TenantCluster, p caasv1alpha1.WorkerPool) *unstructured.Unstructured {
-	return obj(gvCore, "MachineDeployment", poolName(tc, p), ClusterNamespace(tc), map[string]any{
-		"clusterName": tc.Name,
-		"replicas":    int64(p.Replicas),
-		"selector":    map[string]any{"matchLabels": nil},
-		"template": map[string]any{
-			"metadata": map[string]any{
-				"labels": map[string]any{"node-role.kubernetes.io/node": ""},
-			},
-			"spec": map[string]any{
-				"clusterName": tc.Name,
-				"version":     tc.Spec.KubernetesVersion,
-				"bootstrap": map[string]any{
-					"configRef": map[string]any{
-						"apiVersion": gvBootstrap,
-						"kind":       "KubeadmConfigTemplate",
-						"name":       tc.Name + kubeadmConfigSuffix,
-					},
-				},
-				"infrastructureRef": map[string]any{
-					"apiVersion": gvInfra,
-					"kind":       "ProxmoxMachineTemplate",
-					"name":       poolName(tc, p),
-				},
-			},
-		},
 	})
 }
 

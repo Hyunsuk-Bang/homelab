@@ -8,16 +8,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
-// parentRef is the tenant Gateway as it appears in route status.
-func parentRef() map[string]any {
-	return map[string]any{
-		"group":     gatewayGroup,
-		"kind":      "Gateway",
-		"namespace": GatewayNamespace,
-		"name":      GatewayName,
-	}
-}
-
 // SetRouteStatus writes res into the tenant HTTPRoute's status.parents entry for the caas edge
 // Gateway, keeping entries other controllers own. It returns false when nothing changed, so
 // callers can skip the write (and the watch event it would cause).
@@ -50,7 +40,12 @@ func SetRouteStatus(u *unstructured.Unstructured, res RouteResult) bool {
 	set("ResolvedRefs", res.ResolvedRefs, res.ResolvedReason, res.ResolvedMessage)
 
 	entry := map[string]any{
-		"parentRef":      parentRef(),
+		"parentRef": map[string]any{
+			"group":     gatewayGroup,
+			"kind":      "Gateway",
+			"namespace": GatewayNamespace,
+			"name":      GatewayName,
+		},
 		"controllerName": ControllerName,
 		"conditions":     conditionsTo(conds),
 	}

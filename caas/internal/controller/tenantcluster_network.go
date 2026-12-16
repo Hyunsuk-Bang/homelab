@@ -73,17 +73,6 @@ func (r *TenantClusterReconciler) ensureNetwork(ctx context.Context, tc *caasv1a
 	return tcn, nil
 }
 
-func (r *TenantClusterReconciler) mirrorNetwork(tc *caasv1alpha1.TenantCluster, tcn *caasv1alpha1.TenantClusterNetwork) bool {
-	c := meta.FindStatusCondition(tcn.Status.Conditions, caasv1alpha1.NetworkConditionReady)
-	if c == nil {
-		r.setCond(tc, caasv1alpha1.ConditionNetworkReady, metav1.ConditionFalse, "Pending",
-			fmt.Sprintf("waiting for TenantClusterNetwork %s to be realized", tcn.Name))
-		return false
-	}
-	r.setCond(tc, caasv1alpha1.ConditionNetworkReady, c.Status, c.Reason, c.Message)
-	return c.Status == metav1.ConditionTrue
-}
-
 // deleteNetwork reports whether the network is gone; one owned by another cluster counts as gone.
 func (r *TenantClusterReconciler) deleteNetwork(ctx context.Context, tc *caasv1alpha1.TenantCluster) (bool, error) {
 	tcn := &caasv1alpha1.TenantClusterNetwork{}
@@ -106,18 +95,6 @@ func (r *TenantClusterReconciler) deleteNetwork(ctx context.Context, tc *caasv1a
 
 func ownsNetwork(tcn *caasv1alpha1.TenantClusterNetwork, tc *caasv1alpha1.TenantCluster) bool {
 	return tcn.Spec.ClusterRef.Namespace == tc.Namespace && tcn.Spec.ClusterRef.Name == tc.Name
-}
-
-func allocationOf(s caasv1alpha1.TenantClusterNetworkSpec) caasv1alpha1.Allocation {
-	return caasv1alpha1.Allocation{
-		VLAN:              s.VLAN,
-		NodeSubnet:        s.NodeSubnet,
-		Gateway:           s.Gateway,
-		HostRange:         allocator.HostRangeString(s.HostRange),
-		LoadBalancerRange: allocator.RangeString(s.LoadBalancerRange),
-		PodCIDR:           s.Pods,
-		ServiceCIDR:       s.Services,
-	}
 }
 
 func networkToCluster(_ context.Context, o client.Object) []reconcile.Request {

@@ -124,13 +124,9 @@ func SetGatewayStatus(u *unstructured.Unstructured, attached int) bool {
 		"supportedKinds": []any{map[string]any{"group": gatewayGroup, "kind": "HTTPRoute"}},
 		"conditions":     conditionsTo(conds),
 	}}
-	if !equalJSON(listeners, want) {
+	if !equality.Semantic.DeepEqual(runtime.DeepCopyJSONValue(listeners), runtime.DeepCopyJSONValue(want)) {
 		_ = unstructured.SetNestedSlice(u.Object, want, "status", "listeners")
 		changed = true
 	}
 	return changed
-}
-
-func equalJSON(a, b []any) bool {
-	return equality.Semantic.DeepEqual(runtime.DeepCopyJSONValue(a), runtime.DeepCopyJSONValue(b))
 }

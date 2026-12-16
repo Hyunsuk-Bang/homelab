@@ -121,17 +121,6 @@ func spreadWorkers(nodes []proxmox.Template, existing []caasv1alpha1.WorkerPool,
 	return workers
 }
 
-// workerSizeOf recovers the machine size from a cluster's existing workers so a
-// scale keeps the same resources (the size preset isn't stored, only concrete values).
-func workerSizeOf(tc *caasv1alpha1.TenantCluster) MachineSize {
-	for _, w := range tc.Spec.Workers {
-		if w.Cores > 0 {
-			return MachineSize{Cores: w.Cores, MemoryMiB: w.MemoryMiB, DiskGiB: w.DiskGiB}
-		}
-	}
-	return resolveSize(defaultSize)
-}
-
 // totalReplicas sums the desired worker replicas across a cluster's pools.
 func totalReplicas(tc *caasv1alpha1.TenantCluster) int {
 	var n int
@@ -270,19 +259,6 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 			fmt.Sprintf("There's nothing at %s.", r.URL.Path))
 		return
 	}
-	s.handleList(w, r)
-}
-
-type listView struct {
-	Clusters           []caasv1alpha1.TenantCluster
-	Sizes              []MachineSize
-	DefaultSize        string
-	KubernetesVersions []string
-	TemplateError      string
-	Namespace          string
-}
-
-func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 	var list caasv1alpha1.TenantClusterList
 	if err := s.Client.List(r.Context(), &list); err != nil {
 		s.httpError(w, err)
@@ -296,6 +272,15 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 		view.TemplateError = "No worker templates found on Proxmox. Publish one per host with the tag " + proxmox.TagPrefix + "<version>, then reload."
 	}
 	s.render(w, "list.html", view)
+}
+
+type listView struct {
+	Clusters           []caasv1alpha1.TenantCluster
+	Sizes              []MachineSize
+	DefaultSize        string
+	KubernetesVersions []string
+	TemplateError      string
+	Namespace          string
 }
 
 func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
@@ -396,7 +381,15 @@ func (s *Server) handleScale(w http.ResponseWriter, r *http.Request) {
 			fmt.Sprintf("No Proxmox node has a %s%s template.", proxmox.TagPrefix, tc.Spec.KubernetesVersion))
 		return
 	}
-	tc.Spec.Workers = spreadWorkers(nodes, tc.Spec.Workers, count, workerSizeOf(tc))
+	// Scale with the existing workers' size: the preset isn't stored, only concrete values.
+	size := resolveSize(defaultSize)
+	for _, w := range tc.Spec.Workers {
+		if w.Cores > 0 {
+			size = MachineSize{Cores: w.Cores, MemoryMiB: w.MemoryMiB, DiskGiB: w.DiskGiB}
+			break
+		}
+	}
+	tc.Spec.Workers = spreadWorkers(nodes, tc.Spec.Workers, count, size)
 	if err := s.Client.Update(r.Context(), tc); err != nil {
 		s.httpError(w, err)
 		return
@@ -581,7 +574,8 @@ func stages(tc caasv1alpha1.TenantCluster) []Stage {
 		case c == nil:
 		case c.Status == metav1.ConditionTrue:
 			st.State = "done"
-		case failedReason(c.Reason):
+		case strings.Contains(c.Reason, "Fail") || strings.Contains(c.Reason, "Invalid") ||
+			strings.Contains(c.Reason, "Conflict") || strings.Contains(c.Reason, "Error"):
 			st.State = "failed"
 		case !blocked:
 			st.State = "active"
@@ -592,15 +586,6 @@ func stages(tc caasv1alpha1.TenantCluster) []Stage {
 		out = append(out, st)
 	}
 	return out
-}
-
-func failedReason(reason string) bool {
-	for _, w := range []string{"Fail", "Invalid", "Conflict", "Error"} {
-		if strings.Contains(reason, w) {
-			return true
-		}
-	}
-	return false
 }
 
 // vlanHue spreads VLAN numbers around the colour wheel so each cluster keeps one colour.

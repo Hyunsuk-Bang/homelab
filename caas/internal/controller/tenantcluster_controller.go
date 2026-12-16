@@ -72,7 +72,86 @@ func (r *TenantClusterReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	}
 
 	if !tc.DeletionTimestamp.IsZero() {
-		return r.reconcileDelete(ctx, tc)
+		// Order: orphan CAAPH proxies → Cluster (VMs go while capmox's creds Secret still exists)
+		// → namespace → TenantClusterNetwork (its finalizer removes the UniFi network).
+		if !controllerutil.ContainsFinalizer(tc, finalizer) {
+			return ctrl.Result{}, nil
+		}
+		tc.Status.Phase = caasv1alpha1.PhaseDeleting
+		if err := r.adoptLegacyNamespace(ctx, tc); err != nil {
+			return ctrl.Result{}, err
+		}
+		nsName := render.ClusterNamespace(tc)
+
+		// Delete CAAPH proxies and strip their finalizers: CAAPH retries a failed Helm uninstall
+		// forever while the Cluster exists, which would wedge the namespace.
+	orphan:
+		for _, kind := range []string{"HelmChartProxy", "HelmReleaseProxy"} {
+			list := &unstructured.UnstructuredList{}
+			list.SetAPIVersion(render.HelmChartProxyAPIVersion)
+			list.SetKind(kind + "List")
+			if err := r.List(ctx, list, client.InNamespace(nsName)); err != nil {
+				if meta.IsNoMatchError(err) {
+					break orphan
+				}
+				return ctrl.Result{}, fmt.Errorf("list %s: %w", kind, err)
+			}
+			for i := range list.Items {
+				// Delete first: CAAPH won't re-add a finalizer to an object being deleted.
+				o := &list.Items[i]
+				if err := r.Delete(ctx, o); err != nil && !apierrors.IsNotFound(err) {
+					return ctrl.Result{}, fmt.Errorf("delete %s/%s: %w", kind, o.GetName(), err)
+				}
+				if len(o.GetFinalizers()) > 0 {
+					patch := client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`))
+					if err := r.Patch(ctx, o, patch); err != nil && !apierrors.IsNotFound(err) {
+						return ctrl.Result{}, fmt.Errorf("strip finalizers %s/%s: %w", kind, o.GetName(), err)
+					}
+				}
+			}
+		}
+
+		cl := &unstructured.Unstructured{}
+		cl.SetAPIVersion("cluster.x-k8s.io/v1beta1")
+		cl.SetKind("Cluster")
+		switch err := r.Get(ctx, types.NamespacedName{Namespace: nsName, Name: tc.Name}, cl); {
+		case err == nil:
+			if cl.GetDeletionTimestamp() == nil {
+				if e := r.Delete(ctx, cl, client.PropagationPolicy(metav1.DeletePropagationForeground)); e != nil && !apierrors.IsNotFound(e) {
+					return ctrl.Result{}, e
+				}
+			}
+			_ = r.updateStatus(ctx, tc)
+			return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
+		case !apierrors.IsNotFound(err):
+			return ctrl.Result{}, err
+		}
+
+		ns := &corev1.Namespace{}
+		switch err := r.Get(ctx, types.NamespacedName{Name: nsName}, ns); {
+		case err == nil && r.ownsNamespace(ns, tc):
+			if ns.DeletionTimestamp == nil {
+				if e := r.Delete(ctx, ns); e != nil && !apierrors.IsNotFound(e) {
+					return ctrl.Result{}, e
+				}
+			}
+			_ = r.updateStatus(ctx, tc)
+			return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
+		case err == nil:
+			// Not ours (the cluster failed before creating its namespace, e.g. on a name clash):
+			// never delete it, and don't wait for it either, or the delete would hang forever.
+		case !apierrors.IsNotFound(err):
+			return ctrl.Result{}, err
+		}
+
+		if gone, err := r.deleteNetwork(ctx, tc); err != nil {
+			return ctrl.Result{}, err
+		} else if !gone {
+			_ = r.updateStatus(ctx, tc)
+			return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
+		}
+		controllerutil.RemoveFinalizer(tc, finalizer)
+		return ctrl.Result{}, r.Update(ctx, tc)
 	}
 
 	// Non-optimistic merge patch so back-to-back reconciles don't conflict.
@@ -97,7 +176,15 @@ func (r *TenantClusterReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	}
 	net := tcn.Spec
 	tc.Status.NetworkRef = tcn.Name
-	tc.Status.Allocation = allocationOf(net)
+	tc.Status.Allocation = caasv1alpha1.Allocation{
+		VLAN:              net.VLAN,
+		NodeSubnet:        net.NodeSubnet,
+		Gateway:           net.Gateway,
+		HostRange:         allocator.HostRangeString(net.HostRange),
+		LoadBalancerRange: allocator.RangeString(net.LoadBalancerRange),
+		PodCIDR:           net.Pods,
+		ServiceCIDR:       net.Services,
+	}
 	r.setCond(tc, caasv1alpha1.ConditionVLANAllocated, metav1.ConditionTrue, "Allocated",
 		fmt.Sprintf("VLAN %d, node subnet %s (TenantClusterNetwork %s)", net.VLAN, net.NodeSubnet, tcn.Name))
 
@@ -105,14 +192,35 @@ func (r *TenantClusterReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		return ctrl.Result{}, err
 	}
 	nsName := render.ClusterNamespace(tc)
-	if err := r.ensureNamespace(ctx, tc, nsName); err != nil {
+	ns := &corev1.Namespace{}
+	switch err = r.Get(ctx, types.NamespacedName{Name: nsName}, ns); {
+	case apierrors.IsNotFound(err):
+		err = r.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+			Name: nsName,
+			Labels: map[string]string{
+				caasv1alpha1.LabelCluster:          tc.Name,
+				caasv1alpha1.LabelControlNamespace: tc.Namespace,
+				"app.kubernetes.io/managed-by":     "caas",
+			},
+		}})
+	case err == nil && !r.ownsNamespace(ns, tc):
+		err = fmt.Errorf("namespace %q already exists and is not owned by this cluster", nsName)
+	}
+	if err != nil {
 		r.setCond(tc, caasv1alpha1.ConditionReady, metav1.ConditionFalse, "NamespaceError", err.Error())
 		tc.Status.Phase = caasv1alpha1.PhaseFailed
 		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
 	}
 	tc.Status.Namespace = nsName
 
-	netReady := r.mirrorNetwork(tc, tcn)
+	netReady := false
+	if c := meta.FindStatusCondition(tcn.Status.Conditions, caasv1alpha1.NetworkConditionReady); c == nil {
+		r.setCond(tc, caasv1alpha1.ConditionNetworkReady, metav1.ConditionFalse, "Pending",
+			fmt.Sprintf("waiting for TenantClusterNetwork %s to be realized", tcn.Name))
+	} else {
+		r.setCond(tc, caasv1alpha1.ConditionNetworkReady, c.Status, c.Reason, c.Message)
+		netReady = c.Status == metav1.ConditionTrue
+	}
 
 	// Kamaji only assigns the endpoint once the owning Cluster exists, so the Cluster
 	// must not be gated on the endpoint.
@@ -152,15 +260,97 @@ func (r *TenantClusterReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	r.setCond(tc, caasv1alpha1.ConditionControlPlaneReady, boolToStatus(cpReady), "Kamaji",
 		fmt.Sprintf("control plane endpoint %s", tc.Status.ControlPlaneEndpoint))
 
-	desired, ready := r.workerCounts(ctx, tc)
+	var desired, ready int32
+	for _, p := range tc.Spec.Workers {
+		md := &unstructured.Unstructured{}
+		md.SetAPIVersion("cluster.x-k8s.io/v1beta1")
+		md.SetKind("MachineDeployment")
+		name := fmt.Sprintf("%s-worker-%s", tc.Name, p.Name)
+		if err := r.Get(ctx, types.NamespacedName{Namespace: nsName, Name: name}, md); err != nil {
+			desired += p.Replicas
+			continue
+		}
+		d, _, _ := unstructured.NestedInt64(md.Object, "spec", "replicas")
+		rd, _, _ := unstructured.NestedInt64(md.Object, "status", "readyReplicas")
+		desired += int32(d)
+		ready += int32(rd)
+	}
 	tc.Status.ObservedWorkers = caasv1alpha1.ObservedWorkers{Desired: desired, Ready: ready}
 	workersReady := desired > 0 && ready == desired
 	r.setCond(tc, caasv1alpha1.ConditionWorkersReady, boolToStatus(workersReady), "Workers",
 		fmt.Sprintf("%d/%d ready", ready, desired))
 
-	cniReady := r.reconcileCNI(ctx, tc, net, host, port, cpReady)
-	r.reconcileLoadBalancer(ctx, tc, net, cniReady)
-	r.reconcileMetrics(ctx, tc, net, cniReady)
+	cniReady := false
+	switch {
+	case tc.Spec.CNI.Type == "none":
+		r.setCond(tc, caasv1alpha1.ConditionCNIReady, metav1.ConditionTrue, "None", "no CNI requested")
+		cniReady = true
+	case !cpReady:
+		r.setCond(tc, caasv1alpha1.ConditionCNIReady, metav1.ConditionFalse, "AwaitingControlPlane",
+			"waiting for the tenant control plane to be reachable")
+	default:
+		// Cilium gets the endpoint because it replaces kube-proxy.
+		if err := r.apply(ctx, tc, render.CNI(tc, net, host, port)); err != nil {
+			r.setCond(tc, caasv1alpha1.ConditionCNIReady, metav1.ConditionFalse, "ApplyFailed", err.Error())
+		} else {
+			cniReady = r.mirrorRelease(ctx, tc, caasv1alpha1.ConditionCNIReady, render.CNIName(tc), "Cilium")
+		}
+	}
+
+	// The LB range goes to Cilium via a ClusterResourceSet once Cilium's CRDs exist. It reports,
+	// but never gates Ready.
+	lbObjs := render.LoadBalancer(tc, net)
+lb:
+	switch {
+	case lbObjs == nil && net.LoadBalancerRange == nil:
+		r.setCond(tc, caasv1alpha1.ConditionLoadBalancerReady, metav1.ConditionFalse, "Disabled", "the network has no loadBalancerRange")
+	case lbObjs == nil:
+		r.setCond(tc, caasv1alpha1.ConditionLoadBalancerReady, metav1.ConditionFalse, "Disabled", "LoadBalancer IPs need Cilium")
+	case !cniReady:
+		r.setCond(tc, caasv1alpha1.ConditionLoadBalancerReady, metav1.ConditionFalse, "AwaitingCNI",
+			"waiting for Cilium before applying the LB IP pool")
+	default:
+		for _, o := range lbObjs {
+			if err := r.apply(ctx, tc, o); err != nil {
+				r.setCond(tc, caasv1alpha1.ConditionLoadBalancerReady, metav1.ConditionFalse, "ApplyFailed",
+					fmt.Sprintf("apply %s/%s: %v", o.GetKind(), o.GetName(), err))
+				break lb
+			}
+		}
+		lbRange := allocator.RangeString(net.LoadBalancerRange)
+		status, reason, msg := metav1.ConditionFalse, "Applying", "waiting for the ClusterResourceSet to apply "+lbRange
+		conds, _, _ := unstructured.NestedSlice(lbObjs[len(lbObjs)-1].Object, "status", "conditions")
+		for _, c := range conds {
+			cm, _ := c.(map[string]any)
+			if cm["type"] != "ResourcesApplied" {
+				continue
+			}
+			if cm["status"] == string(metav1.ConditionTrue) {
+				status, reason, msg = metav1.ConditionTrue, "Applied", "LoadBalancer IPs "+lbRange
+			} else {
+				m, _ := cm["message"].(string)
+				msg = orDefault(m, "ClusterResourceSet not applied yet")
+			}
+			break
+		}
+		r.setCond(tc, caasv1alpha1.ConditionLoadBalancerReady, status, reason, msg)
+	}
+
+	// metrics-server and the kubelet serving-cert approver, once Cilium is up.
+metrics:
+	switch {
+	case !cniReady:
+		r.setCond(tc, caasv1alpha1.ConditionMetricsReady, metav1.ConditionFalse, "AwaitingCNI", "waiting for Cilium")
+	default:
+		for _, o := range render.MetricsAddons(tc, net) {
+			if err := r.apply(ctx, tc, o); err != nil {
+				r.setCond(tc, caasv1alpha1.ConditionMetricsReady, metav1.ConditionFalse, "ApplyFailed",
+					fmt.Sprintf("apply %s/%s: %v", o.GetKind(), o.GetName(), err))
+				break metrics
+			}
+		}
+		r.mirrorRelease(ctx, tc, caasv1alpha1.ConditionMetricsReady, render.MetricsServerName(tc), "metrics-server")
+	}
 
 	allReady := netReady && cpReady && workersReady && cniReady
 	r.setCond(tc, caasv1alpha1.ConditionReady, boolToStatus(allReady), "Reconciled", "")
@@ -172,42 +362,6 @@ func (r *TenantClusterReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	}
 
 	return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
-}
-
-func (r *TenantClusterReconciler) reconcileCNI(ctx context.Context, tc *caasv1alpha1.TenantCluster, net caasv1alpha1.TenantClusterNetworkSpec, apiHost string, apiPort int64, cpReady bool) bool {
-	if tc.Spec.CNI.Type == "none" {
-		r.setCond(tc, caasv1alpha1.ConditionCNIReady, metav1.ConditionTrue, "None", "no CNI requested")
-		return true
-	}
-	if !cpReady {
-		r.setCond(tc, caasv1alpha1.ConditionCNIReady, metav1.ConditionFalse, "AwaitingControlPlane",
-			"waiting for the tenant control plane to be reachable")
-		return false
-	}
-	if err := r.apply(ctx, tc, render.CNI(tc, net, apiHost, apiPort)); err != nil {
-		r.setCond(tc, caasv1alpha1.ConditionCNIReady, metav1.ConditionFalse, "ApplyFailed", err.Error())
-		return false
-	}
-
-	return r.mirrorRelease(ctx, tc, caasv1alpha1.ConditionCNIReady, render.CNIName(tc), "Cilium")
-}
-
-// reconcileMetrics installs metrics-server + the kubelet serving-cert approver once Cilium is
-// up, and mirrors metrics-server's release into MetricsReady.
-func (r *TenantClusterReconciler) reconcileMetrics(ctx context.Context, tc *caasv1alpha1.TenantCluster, net caasv1alpha1.TenantClusterNetworkSpec, cniReady bool) {
-	objs := render.MetricsAddons(tc, net)
-	if !cniReady {
-		r.setCond(tc, caasv1alpha1.ConditionMetricsReady, metav1.ConditionFalse, "AwaitingCNI", "waiting for Cilium")
-		return
-	}
-	for _, o := range objs {
-		if err := r.apply(ctx, tc, o); err != nil {
-			r.setCond(tc, caasv1alpha1.ConditionMetricsReady, metav1.ConditionFalse, "ApplyFailed",
-				fmt.Sprintf("apply %s/%s: %v", o.GetKind(), o.GetName(), err))
-			return
-		}
-	}
-	r.mirrorRelease(ctx, tc, caasv1alpha1.ConditionMetricsReady, render.MetricsServerName(tc), "metrics-server")
 }
 
 // mirrorRelease copies the Ready state of the HelmReleaseProxy CAAPH created for the named
@@ -226,7 +380,20 @@ func (r *TenantClusterReconciler) mirrorRelease(ctx context.Context, tc *caasv1a
 			fmt.Sprintf("waiting for CAAPH to create the %s HelmReleaseProxy", what))
 		return false
 	}
-	ready, msg := proxyReady(&hrps.Items[0], what)
+	release, _, _ := unstructured.NestedString(hrps.Items[0].Object, "status", "status")
+	ready, msg := false, fmt.Sprintf("%s release %s", what, orDefault(release, "pending"))
+	conds, _, _ := unstructured.NestedSlice(hrps.Items[0].Object, "status", "conditions")
+	for _, c := range conds {
+		cm, _ := c.(map[string]any)
+		if cm["type"] != "Ready" {
+			continue
+		}
+		ready = cm["status"] == string(metav1.ConditionTrue)
+		if m, _ := cm["message"].(string); m != "" {
+			msg = m
+		}
+		break
+	}
 	reason := "Installing"
 	if ready {
 		reason = "Installed"
@@ -235,182 +402,9 @@ func (r *TenantClusterReconciler) mirrorRelease(ctx context.Context, tc *caasv1a
 	return ready
 }
 
-// reconcileLoadBalancer hands the network's LB range to Cilium via a ClusterResourceSet once
-// Cilium is installed (its CRDs must exist in the tenant). It reports, but never gates Ready.
-func (r *TenantClusterReconciler) reconcileLoadBalancer(ctx context.Context, tc *caasv1alpha1.TenantCluster, net caasv1alpha1.TenantClusterNetworkSpec, cniReady bool) {
-	cond := func(s metav1.ConditionStatus, reason, msg string) {
-		r.setCond(tc, caasv1alpha1.ConditionLoadBalancerReady, s, reason, msg)
-	}
-	objs := render.LoadBalancer(tc, net)
-	switch {
-	case objs == nil && net.LoadBalancerRange == nil:
-		cond(metav1.ConditionFalse, "Disabled", "the network has no loadBalancerRange")
-		return
-	case objs == nil:
-		cond(metav1.ConditionFalse, "Disabled", "LoadBalancer IPs need Cilium")
-		return
-	case !cniReady:
-		cond(metav1.ConditionFalse, "AwaitingCNI", "waiting for Cilium before applying the LB IP pool")
-		return
-	}
-	for _, o := range objs {
-		if err := r.apply(ctx, tc, o); err != nil {
-			cond(metav1.ConditionFalse, "ApplyFailed", fmt.Sprintf("apply %s/%s: %v", o.GetKind(), o.GetName(), err))
-			return
-		}
-	}
-	lbRange := allocator.RangeString(net.LoadBalancerRange)
-	crs := objs[len(objs)-1]
-	conds, _, _ := unstructured.NestedSlice(crs.Object, "status", "conditions")
-	for _, c := range conds {
-		cm, _ := c.(map[string]any)
-		if cm["type"] != "ResourcesApplied" {
-			continue
-		}
-		if cm["status"] == string(metav1.ConditionTrue) {
-			cond(metav1.ConditionTrue, "Applied", "LoadBalancer IPs "+lbRange)
-		} else {
-			msg, _ := cm["message"].(string)
-			cond(metav1.ConditionFalse, "Applying", orDefault(msg, "ClusterResourceSet not applied yet"))
-		}
-		return
-	}
-	cond(metav1.ConditionFalse, "Applying", "waiting for the ClusterResourceSet to apply "+lbRange)
-}
-
-func proxyReady(hrp *unstructured.Unstructured, what string) (bool, string) {
-	release, _, _ := unstructured.NestedString(hrp.Object, "status", "status")
-	conds, _, _ := unstructured.NestedSlice(hrp.Object, "status", "conditions")
-	for _, c := range conds {
-		cm, _ := c.(map[string]any)
-		if cm["type"] != "Ready" {
-			continue
-		}
-		msg, _ := cm["message"].(string)
-		if msg == "" {
-			msg = fmt.Sprintf("%s release %s", what, orDefault(release, "pending"))
-		}
-		return cm["status"] == string(metav1.ConditionTrue), msg
-	}
-	return false, fmt.Sprintf("%s release %s", what, orDefault(release, "pending"))
-}
-
-// reconcileDelete order: orphan CAAPH proxies → Cluster (VMs go while capmox's creds Secret
-// still exists) → namespace → TenantClusterNetwork (its finalizer removes the UniFi network).
-func (r *TenantClusterReconciler) reconcileDelete(ctx context.Context, tc *caasv1alpha1.TenantCluster) (ctrl.Result, error) {
-	if !controllerutil.ContainsFinalizer(tc, finalizer) {
-		return ctrl.Result{}, nil
-	}
-	tc.Status.Phase = caasv1alpha1.PhaseDeleting
-	if err := r.adoptLegacyNamespace(ctx, tc); err != nil {
-		return ctrl.Result{}, err
-	}
-	nsName := render.ClusterNamespace(tc)
-
-	if err := r.orphanHelmProxies(ctx, nsName); err != nil {
-		return ctrl.Result{}, err
-	}
-
-	cl := &unstructured.Unstructured{}
-	cl.SetAPIVersion("cluster.x-k8s.io/v1beta1")
-	cl.SetKind("Cluster")
-	switch err := r.Get(ctx, types.NamespacedName{Namespace: nsName, Name: tc.Name}, cl); {
-	case err == nil:
-		if cl.GetDeletionTimestamp() == nil {
-			if e := r.Delete(ctx, cl, client.PropagationPolicy(metav1.DeletePropagationForeground)); e != nil && !apierrors.IsNotFound(e) {
-				return ctrl.Result{}, e
-			}
-		}
-		_ = r.updateStatus(ctx, tc)
-		return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
-	case !apierrors.IsNotFound(err):
-		return ctrl.Result{}, err
-	}
-
-	ns := &corev1.Namespace{}
-	switch err := r.Get(ctx, types.NamespacedName{Name: nsName}, ns); {
-	case err == nil && r.ownsNamespace(ns, tc):
-		if ns.DeletionTimestamp == nil {
-			if e := r.Delete(ctx, ns); e != nil && !apierrors.IsNotFound(e) {
-				return ctrl.Result{}, e
-			}
-		}
-		_ = r.updateStatus(ctx, tc)
-		return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
-	case err == nil:
-		// Not ours (the cluster failed before creating its namespace, e.g. on a name clash):
-		// never delete it, and don't wait for it either, or the delete would hang forever.
-	case !apierrors.IsNotFound(err):
-		return ctrl.Result{}, err
-	}
-
-	if gone, err := r.deleteNetwork(ctx, tc); err != nil {
-		return ctrl.Result{}, err
-	} else if !gone {
-		_ = r.updateStatus(ctx, tc)
-		return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
-	}
-	controllerutil.RemoveFinalizer(tc, finalizer)
-	return ctrl.Result{}, r.Update(ctx, tc)
-}
-
-// orphanHelmProxies deletes CAAPH proxies and strips their finalizers: CAAPH retries a failed
-// Helm uninstall forever while the Cluster exists, which would wedge the namespace.
-func (r *TenantClusterReconciler) orphanHelmProxies(ctx context.Context, ns string) error {
-	for _, kind := range []string{"HelmChartProxy", "HelmReleaseProxy"} {
-		list := &unstructured.UnstructuredList{}
-		list.SetAPIVersion(render.HelmChartProxyAPIVersion)
-		list.SetKind(kind + "List")
-		if err := r.List(ctx, list, client.InNamespace(ns)); err != nil {
-			if meta.IsNoMatchError(err) {
-				return nil
-			}
-			return fmt.Errorf("list %s: %w", kind, err)
-		}
-		for i := range list.Items {
-			// Delete first: CAAPH won't re-add a finalizer to an object being deleted.
-			o := &list.Items[i]
-			if err := r.Delete(ctx, o); err != nil && !apierrors.IsNotFound(err) {
-				return fmt.Errorf("delete %s/%s: %w", kind, o.GetName(), err)
-			}
-			if len(o.GetFinalizers()) > 0 {
-				patch := client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`))
-				if err := r.Patch(ctx, o, patch); err != nil && !apierrors.IsNotFound(err) {
-					return fmt.Errorf("strip finalizers %s/%s: %w", kind, o.GetName(), err)
-				}
-			}
-		}
-	}
-	return nil
-}
-
 // No ownerRef: ownerRefs can't cross namespaces; cleanup deletes the per-cluster namespace.
 func (r *TenantClusterReconciler) apply(ctx context.Context, _ *caasv1alpha1.TenantCluster, o *unstructured.Unstructured) error {
 	return r.Patch(ctx, o, client.Apply, fieldOwner, client.ForceOwnership)
-}
-
-// ensureNamespace never adopts a namespace without our ownership labels.
-func (r *TenantClusterReconciler) ensureNamespace(ctx context.Context, tc *caasv1alpha1.TenantCluster, name string) error {
-	ns := &corev1.Namespace{}
-	err := r.Get(ctx, types.NamespacedName{Name: name}, ns)
-	switch {
-	case apierrors.IsNotFound(err):
-		ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
-			Name: name,
-			Labels: map[string]string{
-				caasv1alpha1.LabelCluster:          tc.Name,
-				caasv1alpha1.LabelControlNamespace: tc.Namespace,
-				"app.kubernetes.io/managed-by":     "caas",
-			},
-		}}
-		return r.Create(ctx, ns)
-	case err != nil:
-		return err
-	}
-	if !r.ownsNamespace(ns, tc) {
-		return fmt.Errorf("namespace %q already exists and is not owned by this cluster", name)
-	}
-	return nil
 }
 
 // adoptLegacyNamespace keeps clusters created before the "cluster-" prefix in their namespace
@@ -438,24 +432,6 @@ func (r *TenantClusterReconciler) adoptLegacyNamespace(ctx context.Context, tc *
 func (r *TenantClusterReconciler) ownsNamespace(ns *corev1.Namespace, tc *caasv1alpha1.TenantCluster) bool {
 	return ns.Labels[caasv1alpha1.LabelCluster] == tc.Name &&
 		ns.Labels[caasv1alpha1.LabelControlNamespace] == tc.Namespace
-}
-
-func (r *TenantClusterReconciler) workerCounts(ctx context.Context, tc *caasv1alpha1.TenantCluster) (desired, ready int32) {
-	for _, p := range tc.Spec.Workers {
-		md := &unstructured.Unstructured{}
-		md.SetAPIVersion("cluster.x-k8s.io/v1beta1")
-		md.SetKind("MachineDeployment")
-		name := fmt.Sprintf("%s-worker-%s", tc.Name, p.Name)
-		if err := r.Get(ctx, types.NamespacedName{Namespace: render.ClusterNamespace(tc), Name: name}, md); err != nil {
-			desired += p.Replicas
-			continue
-		}
-		d, _, _ := unstructured.NestedInt64(md.Object, "spec", "replicas")
-		rd, _, _ := unstructured.NestedInt64(md.Object, "status", "readyReplicas")
-		desired += int32(d)
-		ready += int32(rd)
-	}
-	return desired, ready
 }
 
 func orDefault(v, def string) string {

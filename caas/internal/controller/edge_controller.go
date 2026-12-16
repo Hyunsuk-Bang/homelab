@@ -72,8 +72,25 @@ func (r *EdgeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	}
 	ns := render.ClusterNamespace(tc)
 
+	// Dropped spec.ingress or being deleted: remove what the edge made, close the connection.
 	if tc.Spec.Ingress == nil || !tc.DeletionTimestamp.IsZero() {
-		if err := r.disable(ctx, tc, ns); err != nil {
+		r.Registry.Stop(req.NamespacedName)
+		if err := r.prune(ctx, tc, ns, nil); err != nil {
+			return conflictRetry(err)
+		}
+		if !tc.DeletionTimestamp.IsZero() {
+			return ctrl.Result{}, nil // the namespace goes with the cluster
+		}
+		if err := r.labelNamespace(ctx, ns, false); err != nil {
+			return conflictRetry(err)
+		}
+		if tc.Status.Edge == nil && meta.FindStatusCondition(tc.Status.Conditions, caasv1alpha1.ConditionEdgeReady) == nil {
+			return ctrl.Result{}, nil
+		}
+		base := tc.DeepCopy()
+		tc.Status.Edge = nil
+		meta.RemoveStatusCondition(&tc.Status.Conditions, caasv1alpha1.ConditionEdgeReady)
+		if err := r.Status().Patch(ctx, tc, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
 			return conflictRetry(err)
 		}
 		return ctrl.Result{}, nil
@@ -97,18 +114,78 @@ func (r *EdgeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	if err := conn.Reachable(tctx); err != nil {
 		// Keep the published routes but stop sending traffic: the edge answers 503 at once
 		// instead of every request timing out against a dead tenant.
-		if perr := r.markUnready(ctx, tc, ns); perr != nil {
-			log.Error(perr, "marking edge endpoints not ready")
+		eps := &discoveryv1.EndpointSliceList{}
+		if lerr := r.List(ctx, eps, client.InNamespace(ns), edgeLabels(tc)); lerr != nil {
+			log.Error(lerr, "marking edge endpoints not ready")
+		}
+		no := false
+		for i := range eps.Items {
+			s := &eps.Items[i]
+			base := s.DeepCopy()
+			changed := false
+			for j := range s.Endpoints {
+				if s.Endpoints[j].Conditions.Ready == nil || *s.Endpoints[j].Conditions.Ready {
+					s.Endpoints[j].Conditions.Ready = &no
+					changed = true
+				}
+			}
+			if !changed {
+				continue
+			}
+			if perr := r.Patch(ctx, s, client.MergeFrom(base), client.FieldOwner(edge.FieldOwner)); perr != nil {
+				log.Error(perr, "marking edge endpoints not ready")
+				break
+			}
 		}
 		return r.retry(ctx, tc, "TenantUnreachable", fmt.Sprintf("The tenant API server didn't answer (%v); its published routes are marked not ready.", err))
 	}
 
-	if err := r.ensureTenant(tctx, conn); err != nil {
+	// What apps attach routes to: the Gateway API CRDs if missing (never upgraded: a tenant may
+	// run newer ones), then the caas-edge namespace, GatewayClass and Gateway.
+	tenant := conn.Cluster.GetClient()
+	crds, err := edge.TenantCRDs()
+	if err != nil {
 		return r.retry(ctx, tc, "TenantSetupFailed", err.Error())
 	}
+	for _, crd := range crds {
+		existing := &unstructured.Unstructured{}
+		existing.SetGroupVersionKind(gvkCRD)
+		err := conn.Cluster.GetAPIReader().Get(tctx, types.NamespacedName{Name: crd.GetName()}, existing)
+		switch {
+		case apierrors.IsNotFound(err):
+			if err := tenant.Create(tctx, crd, client.FieldOwner(edge.FieldOwner)); err != nil && !apierrors.IsAlreadyExists(err) {
+				return r.retry(ctx, tc, "TenantSetupFailed", fmt.Sprintf("install CRD %s in the tenant: %v", crd.GetName(), err))
+			}
+		case err != nil:
+			return r.retry(ctx, tc, "TenantSetupFailed", fmt.Sprintf("read CRD %s in the tenant: %v", crd.GetName(), err))
+		}
+	}
+	for _, o := range edge.TenantObjects() {
+		if err := tenant.Patch(tctx, o, client.Apply, client.FieldOwner(edge.FieldOwner), client.ForceOwnership); err != nil {
+			return r.retry(ctx, tc, "TenantSetupFailed", fmt.Sprintf("apply %s %s in the tenant: %v", o.GetKind(), o.GetName(), err))
+		}
+	}
+
+	// Tenant HTTPRoute, Service and EndpointSlice changes reconcile this TenantCluster. Sources
+	// added to a running controller start at once; an HTTPRoute watch added before its CRD
+	// exists keeps retrying until it does.
 	if fresh || !conn.Watching {
-		if err := r.watchTenant(conn, req.NamespacedName); err != nil {
-			return ctrl.Result{}, err
+		toCluster := handler.EnqueueRequestsFromMapFunc(func(context.Context, client.Object) []reconcile.Request {
+			return []reconcile.Request{{NamespacedName: req.NamespacedName}}
+		})
+		route := &unstructured.Unstructured{}
+		route.SetGroupVersionKind(edge.GVKHTTPRoute)
+		cache := conn.Cluster.GetCache()
+		for _, src := range []source.Source{
+			// Spec changes only: our own status writes must not loop back.
+			source.Kind[client.Object](cache, route, toCluster, predicate.GenerationChangedPredicate{}),
+			// LoadBalancer IPs live in Service status, readiness in EndpointSlices: all events.
+			source.Kind[client.Object](cache, &corev1.Service{}, toCluster),
+			source.Kind[client.Object](cache, &discoveryv1.EndpointSlice{}, toCluster),
+		} {
+			if err := r.controller.Watch(src); err != nil {
+				return ctrl.Result{}, err
+			}
 		}
 		conn.Watching = true
 	}
@@ -120,9 +197,65 @@ func (r *EdgeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	}
 	owned, lost := edge.ResolveGrants(all.Items)
 
-	routes, state, err := r.readTenant(tctx, conn, tc, ns, owned[req.NamespacedName])
-	if err != nil {
-		return r.retry(ctx, tc, "TenantReadFailed", err.Error())
+	// The routes attached to the caas edge Gateway, and the Services they use.
+	state := edge.Tenant{
+		Name: tc.Name, ControlNamespace: tc.Namespace, Namespace: ns,
+		Grants: owned[req.NamespacedName], Services: map[types.NamespacedName]edge.Service{}, Reachable: true,
+	}
+	routeList := &unstructured.UnstructuredList{}
+	routeList.SetGroupVersionKind(edge.GVKHTTPRoute.GroupVersion().WithKind("HTTPRouteList"))
+	if err := tenant.List(tctx, routeList); err != nil {
+		return r.retry(ctx, tc, "TenantReadFailed", fmt.Sprintf("list tenant HTTPRoutes: %v", err))
+	}
+	var routes []unstructured.Unstructured
+	for _, u := range routeList.Items {
+		if !edge.AttachedToEdge(&u) {
+			continue
+		}
+		routes = append(routes, u)
+		route := edge.ParseRoute(&u)
+		state.Routes = append(state.Routes, route)
+		for _, rule := range route.Rules {
+			for _, b := range rule.Backends {
+				key := types.NamespacedName{Namespace: route.Namespace, Name: b.Name}
+				if b.Namespace != "" && b.Namespace != route.Namespace {
+					continue
+				}
+				if _, done := state.Services[key]; done {
+					continue
+				}
+				svc := &corev1.Service{}
+				if err := tenant.Get(tctx, key, svc); err != nil {
+					if apierrors.IsNotFound(err) {
+						continue
+					}
+					return r.retry(ctx, tc, "TenantReadFailed", fmt.Sprintf("read tenant Service %s: %v", key, err))
+				}
+				out := edge.Service{Type: svc.Spec.Type}
+				for _, p := range svc.Spec.Ports {
+					out.Ports = append(out.Ports, p.Port)
+				}
+				for _, in := range svc.Status.LoadBalancer.Ingress {
+					if in.IP != "" {
+						out.LoadBalancerIPs = append(out.LoadBalancerIPs, in.IP)
+					}
+				}
+				svcEps := &discoveryv1.EndpointSliceList{}
+				if err := tenant.List(tctx, svcEps, client.InNamespace(key.Namespace),
+					client.MatchingLabels{discoveryv1.LabelServiceName: key.Name}); err != nil {
+					return r.retry(ctx, tc, "TenantReadFailed", fmt.Sprintf("read tenant endpoints for %s: %v", key, err))
+				}
+				for _, s := range svcEps.Items {
+					for _, ep := range s.Endpoints {
+						// A nil ready condition means ready (EndpointSlice API).
+						if ep.Conditions.Ready == nil || *ep.Conditions.Ready {
+							out.Ready = true
+						}
+					}
+				}
+				state.Services[key] = out
+			}
+		}
 	}
 	plan := edge.Build(r.Config, state)
 
@@ -141,12 +274,65 @@ func (r *EdgeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 		return ctrl.Result{}, err
 	}
 
-	// Tenant side: route, Gateway and GatewayClass status.
-	if err := r.writeTenantStatus(tctx, conn, routes, plan); err != nil {
-		return conflictRetry(err)
+	// Tenant side: each route's result, then Gateway and GatewayClass status.
+	results := map[string]edge.RouteResult{}
+	for _, res := range plan.Routes {
+		results[res.Namespace+"/"+res.Name] = res
+	}
+	for i := range routes {
+		u := routes[i].DeepCopy() // never mutate the cache's copy
+		res, ok := results[u.GetNamespace()+"/"+u.GetName()]
+		if !ok || !edge.SetRouteStatus(u, res) {
+			continue
+		}
+		if err := tenant.Status().Update(tctx, u); err != nil {
+			return conflictRetry(fmt.Errorf("update status of tenant HTTPRoute %s/%s: %w", u.GetNamespace(), u.GetName(), err))
+		}
+	}
+	gw := &unstructured.Unstructured{}
+	gw.SetGroupVersionKind(edge.GVKGateway)
+	if err := tenant.Get(tctx, types.NamespacedName{Namespace: edge.GatewayNamespace, Name: edge.GatewayName}, gw); err != nil {
+		return conflictRetry(fmt.Errorf("read tenant Gateway: %w", err))
+	}
+	gw = gw.DeepCopy()
+	if edge.SetGatewayStatus(gw, len(routes)) {
+		if err := tenant.Status().Update(tctx, gw); err != nil {
+			return conflictRetry(fmt.Errorf("update tenant Gateway status: %w", err))
+		}
+	}
+	class := &unstructured.Unstructured{}
+	class.SetGroupVersionKind(edge.GVKGatewayClass)
+	if err := tenant.Get(tctx, types.NamespacedName{Name: edge.GatewayClassName}, class); err != nil {
+		return conflictRetry(fmt.Errorf("read tenant GatewayClass: %w", err))
+	}
+	class = class.DeepCopy()
+	if edge.SetConditions(class, edge.GatewayClassConditions()) {
+		if err := tenant.Status().Update(tctx, class); err != nil {
+			return conflictRetry(fmt.Errorf("update tenant GatewayClass status: %w", err))
+		}
 	}
 
-	cond, reason, msg := edgeSummary(plan, lost[req.NamespacedName])
+	var unpublished []string
+	published := 0
+	for _, res := range plan.Routes {
+		if res.Published {
+			published++
+		} else {
+			unpublished = append(unpublished, res.Namespace+"/"+res.Name)
+		}
+	}
+	cond, reason, msg := metav1.ConditionTrue, "Published", fmt.Sprintf("%d route(s) published on the edge.", published)
+	switch {
+	case len(lost[req.NamespacedName]) > 0:
+		cond, reason, msg = metav1.ConditionFalse, "HostnameConflict", fmt.Sprintf(
+			"Granted to an older TenantCluster, so not published here: %s.", strings.Join(lost[req.NamespacedName], ", "))
+	case len(unpublished) > 0:
+		cond, reason, msg = metav1.ConditionFalse, "RoutesNotPublished", fmt.Sprintf(
+			"Not published: %s. See status.edge.routes, or the routes' status in the tenant.", strings.Join(unpublished, ", "))
+	case len(plan.Routes) == 0:
+		cond, reason, msg = metav1.ConditionTrue, "NoRoutes", fmt.Sprintf(
+			"No HTTPRoutes are attached to %s/%s in the tenant yet.", edge.GatewayNamespace, edge.GatewayName)
+	}
 	if err := r.setEdgeStatus(ctx, tc, plan.Routes, cond, reason, msg); err != nil {
 		return conflictRetry(err)
 	}
@@ -173,204 +359,6 @@ func conflictRetry(err error) (ctrl.Result, error) {
 	return ctrl.Result{}, err
 }
 
-// ensureTenant installs what apps attach routes to: the Gateway API CRDs if missing (never
-// upgraded: a tenant may run newer ones), then the caas-edge namespace, GatewayClass, Gateway.
-func (r *EdgeReconciler) ensureTenant(ctx context.Context, conn *edge.TenantConn) error {
-	crds, err := edge.TenantCRDs()
-	if err != nil {
-		return err
-	}
-	c := conn.Cluster.GetClient()
-	for _, crd := range crds {
-		existing := &unstructured.Unstructured{}
-		existing.SetGroupVersionKind(gvkCRD)
-		err := conn.Cluster.GetAPIReader().Get(ctx, types.NamespacedName{Name: crd.GetName()}, existing)
-		switch {
-		case apierrors.IsNotFound(err):
-			if err := c.Create(ctx, crd, client.FieldOwner(edge.FieldOwner)); err != nil && !apierrors.IsAlreadyExists(err) {
-				return fmt.Errorf("install CRD %s in the tenant: %w", crd.GetName(), err)
-			}
-		case err != nil:
-			return fmt.Errorf("read CRD %s in the tenant: %w", crd.GetName(), err)
-		}
-	}
-	for _, o := range edge.TenantObjects() {
-		if err := c.Patch(ctx, o, client.Apply, client.FieldOwner(edge.FieldOwner), client.ForceOwnership); err != nil {
-			return fmt.Errorf("apply %s %s in the tenant: %w", o.GetKind(), o.GetName(), err)
-		}
-	}
-	return nil
-}
-
-// watchTenant makes tenant HTTPRoute, Service and EndpointSlice changes reconcile the
-// TenantCluster. Sources added to a running controller start at once; an HTTPRoute watch
-// added before its CRD exists keeps retrying until it does.
-func (r *EdgeReconciler) watchTenant(conn *edge.TenantConn, key types.NamespacedName) error {
-	toCluster := handler.EnqueueRequestsFromMapFunc(func(context.Context, client.Object) []reconcile.Request {
-		return []reconcile.Request{{NamespacedName: key}}
-	})
-	route := &unstructured.Unstructured{}
-	route.SetGroupVersionKind(edge.GVKHTTPRoute)
-	cache := conn.Cluster.GetCache()
-	for _, src := range []source.Source{
-		// Spec changes only: our own status writes must not loop back.
-		source.Kind[client.Object](cache, route, toCluster, predicate.GenerationChangedPredicate{}),
-		// LoadBalancer IPs live in Service status, readiness in EndpointSlices: all events.
-		source.Kind[client.Object](cache, &corev1.Service{}, toCluster),
-		source.Kind[client.Object](cache, &discoveryv1.EndpointSlice{}, toCluster),
-	} {
-		if err := r.controller.Watch(src); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// readTenant lists the routes attached to the caas edge Gateway and the Services they use.
-func (r *EdgeReconciler) readTenant(ctx context.Context, conn *edge.TenantConn, tc *caasv1alpha1.TenantCluster, ns string, grants []string) ([]unstructured.Unstructured, edge.Tenant, error) {
-	c := conn.Cluster.GetClient()
-	state := edge.Tenant{
-		Name: tc.Name, ControlNamespace: tc.Namespace, Namespace: ns,
-		Grants: grants, Services: map[types.NamespacedName]edge.Service{}, Reachable: true,
-	}
-
-	list := &unstructured.UnstructuredList{}
-	list.SetGroupVersionKind(edge.GVKHTTPRoute.GroupVersion().WithKind("HTTPRouteList"))
-	if err := c.List(ctx, list); err != nil {
-		return nil, state, fmt.Errorf("list tenant HTTPRoutes: %w", err)
-	}
-	var attached []unstructured.Unstructured
-	for _, u := range list.Items {
-		if !edge.AttachedToEdge(&u) {
-			continue
-		}
-		attached = append(attached, u)
-		route := edge.ParseRoute(&u)
-		state.Routes = append(state.Routes, route)
-		for _, rule := range route.Rules {
-			for _, b := range rule.Backends {
-				key := types.NamespacedName{Namespace: route.Namespace, Name: b.Name}
-				if b.Namespace != "" && b.Namespace != route.Namespace {
-					continue
-				}
-				if _, done := state.Services[key]; done {
-					continue
-				}
-				svc, ok, err := readService(ctx, c, key)
-				if err != nil {
-					return nil, state, err
-				}
-				if ok {
-					state.Services[key] = svc
-				}
-			}
-		}
-	}
-	return attached, state, nil
-}
-
-func readService(ctx context.Context, c client.Client, key types.NamespacedName) (edge.Service, bool, error) {
-	svc := &corev1.Service{}
-	if err := c.Get(ctx, key, svc); err != nil {
-		if apierrors.IsNotFound(err) {
-			return edge.Service{}, false, nil
-		}
-		return edge.Service{}, false, fmt.Errorf("read tenant Service %s: %w", key, err)
-	}
-	out := edge.Service{Type: svc.Spec.Type}
-	for _, p := range svc.Spec.Ports {
-		out.Ports = append(out.Ports, p.Port)
-	}
-	for _, in := range svc.Status.LoadBalancer.Ingress {
-		if in.IP != "" {
-			out.LoadBalancerIPs = append(out.LoadBalancerIPs, in.IP)
-		}
-	}
-	slices := &discoveryv1.EndpointSliceList{}
-	if err := c.List(ctx, slices, client.InNamespace(key.Namespace),
-		client.MatchingLabels{discoveryv1.LabelServiceName: key.Name}); err != nil {
-		return edge.Service{}, false, fmt.Errorf("read tenant endpoints for %s: %w", key, err)
-	}
-	for _, s := range slices.Items {
-		for _, ep := range s.Endpoints {
-			// A nil ready condition means ready (EndpointSlice API).
-			if ep.Conditions.Ready == nil || *ep.Conditions.Ready {
-				out.Ready = true
-			}
-		}
-	}
-	return out, true, nil
-}
-
-// writeTenantStatus records each route's result, then the Gateway and GatewayClass status.
-func (r *EdgeReconciler) writeTenantStatus(ctx context.Context, conn *edge.TenantConn, routes []unstructured.Unstructured, plan edge.Plan) error {
-	c := conn.Cluster.GetClient()
-	results := map[string]edge.RouteResult{}
-	for _, res := range plan.Routes {
-		results[res.Namespace+"/"+res.Name] = res
-	}
-	for i := range routes {
-		u := routes[i].DeepCopy() // never mutate the cache's copy
-		res, ok := results[u.GetNamespace()+"/"+u.GetName()]
-		if !ok || !edge.SetRouteStatus(u, res) {
-			continue
-		}
-		if err := c.Status().Update(ctx, u); err != nil {
-			return fmt.Errorf("update status of tenant HTTPRoute %s/%s: %w", u.GetNamespace(), u.GetName(), err)
-		}
-	}
-
-	gw := &unstructured.Unstructured{}
-	gw.SetGroupVersionKind(edge.GVKGateway)
-	if err := c.Get(ctx, types.NamespacedName{Namespace: edge.GatewayNamespace, Name: edge.GatewayName}, gw); err != nil {
-		return fmt.Errorf("read tenant Gateway: %w", err)
-	}
-	gw = gw.DeepCopy()
-	if edge.SetGatewayStatus(gw, len(routes)) {
-		if err := c.Status().Update(ctx, gw); err != nil {
-			return fmt.Errorf("update tenant Gateway status: %w", err)
-		}
-	}
-
-	class := &unstructured.Unstructured{}
-	class.SetGroupVersionKind(edge.GVKGatewayClass)
-	if err := c.Get(ctx, types.NamespacedName{Name: edge.GatewayClassName}, class); err != nil {
-		return fmt.Errorf("read tenant GatewayClass: %w", err)
-	}
-	class = class.DeepCopy()
-	if edge.SetConditions(class, edge.GatewayClassConditions()) {
-		if err := c.Status().Update(ctx, class); err != nil {
-			return fmt.Errorf("update tenant GatewayClass status: %w", err)
-		}
-	}
-	return nil
-}
-
-// edgeSummary turns a plan into the EdgeReady condition.
-func edgeSummary(plan edge.Plan, lost []string) (metav1.ConditionStatus, string, string) {
-	var unpublished []string
-	published := 0
-	for _, r := range plan.Routes {
-		if r.Published {
-			published++
-		} else {
-			unpublished = append(unpublished, r.Namespace+"/"+r.Name)
-		}
-	}
-	switch {
-	case len(lost) > 0:
-		return metav1.ConditionFalse, "HostnameConflict", fmt.Sprintf(
-			"Granted to an older TenantCluster, so not published here: %s.", strings.Join(lost, ", "))
-	case len(unpublished) > 0:
-		return metav1.ConditionFalse, "RoutesNotPublished", fmt.Sprintf(
-			"Not published: %s. See status.edge.routes, or the routes' status in the tenant.", strings.Join(unpublished, ", "))
-	case len(plan.Routes) == 0:
-		return metav1.ConditionTrue, "NoRoutes", fmt.Sprintf(
-			"No HTTPRoutes are attached to %s/%s in the tenant yet.", edge.GatewayNamespace, edge.GatewayName)
-	}
-	return metav1.ConditionTrue, "Published", fmt.Sprintf("%d route(s) published on the edge.", published)
-}
-
 // setEdgeStatus writes status.edge and the EdgeReady condition, only when they changed. The
 // optimistic lock keeps it from overwriting a concurrent update by the TenantCluster
 // reconciler (both write the conditions list).
@@ -393,29 +381,6 @@ func (r *EdgeReconciler) setEdgeStatus(ctx context.Context, tc *caasv1alpha1.Ten
 	if equality.Semantic.DeepEqual(base.Status, tc.Status) {
 		return nil
 	}
-	return r.Status().Patch(ctx, tc, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}))
-}
-
-// disable removes everything the edge made for a tenant that dropped spec.ingress or is being
-// deleted, and closes the connection.
-func (r *EdgeReconciler) disable(ctx context.Context, tc *caasv1alpha1.TenantCluster, ns string) error {
-	key := types.NamespacedName{Namespace: tc.Namespace, Name: tc.Name}
-	r.Registry.Stop(key)
-	if err := r.prune(ctx, tc, ns, nil); err != nil {
-		return err
-	}
-	if !tc.DeletionTimestamp.IsZero() {
-		return nil // the namespace goes with the cluster
-	}
-	if err := r.labelNamespace(ctx, ns, false); err != nil {
-		return err
-	}
-	if tc.Status.Edge == nil && meta.FindStatusCondition(tc.Status.Conditions, caasv1alpha1.ConditionEdgeReady) == nil {
-		return nil
-	}
-	base := tc.DeepCopy()
-	tc.Status.Edge = nil
-	meta.RemoveStatusCondition(&tc.Status.Conditions, caasv1alpha1.ConditionEdgeReady)
 	return r.Status().Patch(ctx, tc, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}))
 }
 
@@ -460,32 +425,6 @@ func (r *EdgeReconciler) prune(ctx context.Context, tc *caasv1alpha1.TenantClust
 			}
 			if err := r.Delete(ctx, o); err != nil && !apierrors.IsNotFound(err) {
 				return fmt.Errorf("delete stale %s %s: %w", l.kind, o.GetName(), err)
-			}
-		}
-	}
-	return nil
-}
-
-// markUnready flips every published endpoint of a tenant to not ready.
-func (r *EdgeReconciler) markUnready(ctx context.Context, tc *caasv1alpha1.TenantCluster, ns string) error {
-	slices := &discoveryv1.EndpointSliceList{}
-	if err := r.List(ctx, slices, client.InNamespace(ns), edgeLabels(tc)); err != nil {
-		return err
-	}
-	no := false
-	for i := range slices.Items {
-		s := &slices.Items[i]
-		base := s.DeepCopy()
-		changed := false
-		for j := range s.Endpoints {
-			if s.Endpoints[j].Conditions.Ready == nil || *s.Endpoints[j].Conditions.Ready {
-				s.Endpoints[j].Conditions.Ready = &no
-				changed = true
-			}
-		}
-		if changed {
-			if err := r.Patch(ctx, s, client.MergeFrom(base), client.FieldOwner(edge.FieldOwner)); err != nil {
-				return err
 			}
 		}
 	}

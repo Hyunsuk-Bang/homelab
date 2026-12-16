@@ -87,9 +87,24 @@ func (r *TenantClusterNetworkReconciler) Reconcile(ctx context.Context, req ctrl
 	}
 
 	// The older network wins, so a duplicate never disturbs a running tenant.
-	conflict, err := r.findConflict(ctx, tcn)
-	if err != nil {
+	var others caasv1alpha1.TenantClusterNetworkList
+	if err := r.List(ctx, &others); err != nil {
 		return ctrl.Result{}, err
+	}
+	conflict := ""
+	for i := range others.Items {
+		o := &others.Items[i]
+		older := o.Name < tcn.Name
+		if !o.CreationTimestamp.Equal(&tcn.CreationTimestamp) {
+			older = o.CreationTimestamp.Before(&tcn.CreationTimestamp)
+		}
+		if o.Name == tcn.Name || !older {
+			continue
+		}
+		if why := allocator.Conflict(tcn.Spec, o.Spec); why != "" {
+			conflict = fmt.Sprintf("%s already claimed by TenantClusterNetwork %q", why, o.Name)
+			break
+		}
 	}
 	if conflict != "" {
 		tcn.Status.Phase = caasv1alpha1.NetworkPhaseFailed
@@ -117,37 +132,6 @@ func (r *TenantClusterNetworkReconciler) Reconcile(ctx context.Context, req ctrl
 	return ctrl.Result{RequeueAfter: networkResync}, nil
 }
 
-func (r *TenantClusterNetworkReconciler) findConflict(ctx context.Context, tcn *caasv1alpha1.TenantClusterNetwork) (string, error) {
-	var list caasv1alpha1.TenantClusterNetworkList
-	if err := r.List(ctx, &list); err != nil {
-		return "", err
-	}
-	for i := range list.Items {
-		o := &list.Items[i]
-		if o.Name == tcn.Name || !olderThan(o, tcn) {
-			continue
-		}
-		if why := allocator.Conflict(tcn.Spec, o.Spec); why != "" {
-			return fmt.Sprintf("%s already claimed by TenantClusterNetwork %q", why, o.Name), nil
-		}
-	}
-	return "", nil
-}
-
-func olderThan(a, b *caasv1alpha1.TenantClusterNetwork) bool {
-	if !a.CreationTimestamp.Equal(&b.CreationTimestamp) {
-		return a.CreationTimestamp.Before(&b.CreationTimestamp)
-	}
-	return a.Name < b.Name
-}
-
-func providerRef(tcn *caasv1alpha1.TenantClusterNetwork) network.Ref {
-	return network.Ref{
-		ClusterID: tcn.Spec.ClusterRef.Namespace + "/" + tcn.Spec.ClusterRef.Name,
-		VLAN:      tcn.Spec.VLAN,
-	}
-}
-
 func providerSpec(tcn *caasv1alpha1.TenantClusterNetwork) network.Spec {
 	iso := network.Isolation{AllowInternet: tcn.Spec.Isolation.AllowInternet}
 	for _, t := range tcn.Spec.Isolation.AllowInternal {
@@ -156,7 +140,7 @@ func providerSpec(tcn *caasv1alpha1.TenantClusterNetwork) network.Spec {
 		})
 	}
 	return network.Spec{
-		Ref:               providerRef(tcn),
+		Ref:               network.Ref{ClusterID: tcn.Spec.ClusterRef.Namespace + "/" + tcn.Spec.ClusterRef.Name, VLAN: tcn.Spec.VLAN},
 		Name:              tcn.Spec.ClusterRef.Name,
 		Subnet:            tcn.Spec.NodeSubnet,
 		Gateway:           tcn.Spec.Gateway,

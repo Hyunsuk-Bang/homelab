@@ -1,6 +1,7 @@
 # internal/controller
 
-Three reconcilers.
+Three reconcilers. Helpers called from one place are inlined into `Reconcile`, so each
+reconciler reads top to bottom in the order below.
 
 ## TenantCluster (`tenantcluster_controller.go`, `tenantcluster_network.go`)
 Orchestrates the lifecycle. `MaxConcurrentReconciles=1` (serializes allocation). Status is
@@ -13,25 +14,25 @@ Reconcile order (create):
    (`allocator.FromLegacy`), others are allocated from `Network` (`allocator.Config`) honouring
    `spec.network` pins. Existing networks are listed via the uncached `APIReader`. Refuses a
    same-named network owned by another cluster. Mirrors the spec into `status.allocation`.
-2. `adoptLegacyNamespace` + `ensureNamespace` — per-cluster namespace `cluster-<name>` (or the
+2. `adoptLegacyNamespace`, then the per-cluster namespace `cluster-<name>` (or the
    recorded `status.namespace`; a pre-prefix namespace named after the cluster is re-adopted by
    its ownership labels if status is lost), dual ownership labels (never adopts a ns it
    doesn't own)
-3. `mirrorNetwork` — copies the network's `Ready` condition to `NetworkReady`
+3. copy the network's `Ready` condition to `NetworkReady`
 4. apply KamajiControlPlane **+ Cluster + creds together**, then wait for the Kamaji
    endpoint, then (only once `NetworkReady`) apply ProxmoxCluster + workers — `internal/render`,
    fed the network spec
-5. mirror CP/worker status; `reconcileCNI` applies the Cilium **HelmChartProxy** (CAAPH, the
+5. mirror CP/worker status; apply the Cilium **HelmChartProxy** (CAAPH, the
    Cluster API Helm addon provider, must be installed on mgmt) and sets `CNIReady` from the
    `Ready` condition of the HelmReleaseProxy CAAPH creates for it (found by the
    `helmreleaseproxy.addons.cluster.x-k8s.io/helmchartproxy-name` label). Re-checked every
    reconcile. Cilium gets the endpoint (`host`/`port`) because it replaces kube-proxy.
-   `reconcileLoadBalancer` then (only once `CNIReady`, so Cilium's CRDs exist) applies the LB
+   Then (only once `CNIReady`, so Cilium's CRDs exist) applies the LB
    ConfigMap + ClusterResourceSet and mirrors the CRS `ResourcesApplied` condition into
    `LoadBalancerReady` — informational, it does **not** gate `Ready`.
 6. `Ready = Network && ControlPlane && Workers && CNI`
 
-Delete (`reconcileDelete`, finalizer-gated, ordered): orphan CAAPH proxies (delete + strip
+Delete (finalizer-gated, ordered): orphan CAAPH proxies (delete + strip
 finalizers, no Helm uninstall — CAAPH retries a failed uninstall forever while the Cluster
 exists, which would wedge the namespace) → delete CAPI Cluster (VMs torn down
 while creds Secret still exists) → delete namespace (only if owned; a namespace it doesn't own

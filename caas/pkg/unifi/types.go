@@ -22,7 +22,7 @@ type ListOption struct {
 	Filter string
 }
 
-func (o ListOption) query() url.Values {
+func (o ListOption) withQuery(u string) string {
 	q := url.Values{}
 	if o.Offset > 0 {
 		q.Set("offset", strconv.Itoa(o.Offset))
@@ -33,11 +33,7 @@ func (o ListOption) query() url.Values {
 	if o.Filter != "" {
 		q.Set("filter", o.Filter)
 	}
-	return q
-}
-
-func (o ListOption) withQuery(u string) string {
-	if q := o.query(); len(q) > 0 {
+	if len(q) > 0 {
 		return u + "?" + q.Encode()
 	}
 	return u

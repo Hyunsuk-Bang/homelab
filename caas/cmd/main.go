@@ -196,8 +196,25 @@ func main() {
 		os.Exit(1)
 	}
 
-	netCfg, err := networkConfig(netVLANRange, netSupernet, netSubnetPrefix, netGatewayOffset, netHostRange, netLBRange,
-		netPods, netServices, netDNS, netCPPool)
+	netCfg := allocator.Config{
+		SubnetPrefix: netSubnetPrefix, GatewayOffset: netGatewayOffset,
+		Pods: netPods, Services: netServices, DNS: splitCSV(netDNS), ControlPlaneVIPPool: netCPPool,
+	}
+	if netCfg.VLANStart, netCfg.VLANEnd, err = allocator.ParseRange(netVLANRange); err == nil {
+		netCfg.HostStart, netCfg.HostEnd, err = allocator.ParseRange(netHostRange)
+	}
+	if lb := strings.TrimSpace(netLBRange); err == nil && lb != "" && lb != "none" {
+		if netCfg.LBStart, netCfg.LBEnd, err = allocator.ParseRange(lb); err != nil {
+			err = fmt.Errorf("load balancer range: %w", err)
+		}
+	}
+	if err == nil {
+		if netCfg.NodeSupernet, err = netip.ParsePrefix(netSupernet); err != nil {
+			err = fmt.Errorf("node supernet: %w", err)
+		} else {
+			err = netCfg.Validate()
+		}
+	}
 	if err != nil {
 		setupLog.Error(err, "invalid --network-* configuration")
 		os.Exit(1)
@@ -314,29 +331,6 @@ func main() {
 		setupLog.Error(err, "problem running manager")
 		os.Exit(1)
 	}
-}
-
-func networkConfig(vlans, supernet string, prefix, gwOffset int, hosts, lb, pods, services, dns, cpPool string) (allocator.Config, error) {
-	cfg := allocator.Config{
-		SubnetPrefix: prefix, GatewayOffset: gwOffset,
-		Pods: pods, Services: services, DNS: splitCSV(dns), ControlPlaneVIPPool: cpPool,
-	}
-	var err error
-	if cfg.VLANStart, cfg.VLANEnd, err = allocator.ParseRange(vlans); err != nil {
-		return cfg, err
-	}
-	if cfg.HostStart, cfg.HostEnd, err = allocator.ParseRange(hosts); err != nil {
-		return cfg, err
-	}
-	if lb = strings.TrimSpace(lb); lb != "" && lb != "none" {
-		if cfg.LBStart, cfg.LBEnd, err = allocator.ParseRange(lb); err != nil {
-			return cfg, fmt.Errorf("load balancer range: %w", err)
-		}
-	}
-	if cfg.NodeSupernet, err = netip.ParsePrefix(supernet); err != nil {
-		return cfg, fmt.Errorf("node supernet: %w", err)
-	}
-	return cfg, cfg.Validate()
 }
 
 func intOrEnv(env string, def int) int {
