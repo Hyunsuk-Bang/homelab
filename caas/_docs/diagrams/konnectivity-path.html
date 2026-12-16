@@ -1,0 +1,275 @@
+<title>Konnectivity Request Path</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+  /* Layout: one reading column; two wide figures that scroll sideways on phones. */
+  :root {
+    --bg: #f6f7f9;
+    --surface: #ffffff;
+    --fg: #1b2230;
+    --muted: #5d6779;
+    --line: #d5dae3;
+    --accent: #1f6fb8;   /* the Konnectivity tunnel */
+    --bad: #b8431b;      /* the failing dial */
+    --font-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+    --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #12161d; --surface: #1a1f28; --fg: #e3e7ee; --muted: #9aa4b5;
+      --line: #2f3746; --accent: #5aa7ec; --bad: #f08a5d; color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #12161d; --surface: #1a1f28; --fg: #e3e7ee; --muted: #9aa4b5;
+    --line: #2f3746; --accent: #5aa7ec; --bad: #f08a5d; color-scheme: dark;
+  }
+
+  body {
+    background: var(--bg);
+    color: var(--fg);
+    font-family: var(--font-body);
+    font-size: 16px;
+    line-height: 1.6;
+  }
+  main {
+    max-width: 1160px;
+    margin: 0 auto;
+    padding-block: 40px 64px;
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+    display: grid;
+    gap: 28px;
+  }
+  .prose { max-width: 68ch; display: grid; gap: 12px; min-width: 0; }
+  h1 { font-size: 1.9rem; line-height: 1.2; margin: 0; font-weight: 600; text-wrap: balance; }
+  h2 { font-size: 1.2rem; margin: 0; font-weight: 600; text-wrap: balance; }
+  p { margin: 0; }
+  .eyebrow {
+    font-size: 0.75rem; letter-spacing: 0.08em; text-transform: uppercase;
+    color: var(--muted); font-weight: 500;
+  }
+  code, .mono { font-family: var(--font-mono); font-size: 0.9em; }
+
+  figure {
+    margin: 0;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 20px;
+    display: grid;
+    gap: 14px;
+    min-width: 0;
+  }
+  .scroll { overflow-x: auto; }
+  .dia { display: block; width: 100%; min-width: 860px; height: auto; color: var(--fg); }
+  figcaption { color: var(--muted); font-size: 0.95rem; max-width: 80ch; }
+
+  /* SVG roles, styled from the page so both themes work */
+  .dia text { fill: currentColor; font-family: var(--font-body); }
+  .dia .t { font-size: 13px; font-weight: 600; }
+  .dia .s { font-size: 11px; fill: var(--muted); }
+  .dia .m { font-family: var(--font-mono); font-size: 11px; }
+  .dia .zt { font-size: 13px; font-weight: 600; }
+  .dia .zone { fill: var(--fg); fill-opacity: 0.035; stroke: var(--line); stroke-width: 1.5; }
+  .dia .node { fill: none; stroke: var(--line); stroke-width: 1.5; }
+  .dia .pod { fill: none; stroke: var(--muted); stroke-width: 1; stroke-dasharray: 5 4; }
+  .dia .box { fill: var(--surface); stroke: var(--fg); stroke-opacity: 0.55; stroke-width: 1.2; }
+  .dia .flow { stroke: var(--fg); stroke-width: 1.5; fill: none; }
+  .dia .tunnel { stroke: var(--accent); stroke-width: 5; stroke-linecap: round; fill: none; }
+  .dia .acc { fill: var(--accent); }
+  .dia text.acc { fill: var(--accent); font-size: 12px; font-weight: 600; }
+  .dia .tls { stroke: var(--muted); stroke-width: 1.2; stroke-dasharray: 2 4; fill: none; }
+  .dia .bad { stroke: var(--bad); stroke-width: 2.5; fill: none; }
+  .dia text.bad { fill: var(--bad); stroke: none; font-size: 12px; font-weight: 600; }
+  .dia .ghost { stroke: var(--muted); stroke-width: 1.2; stroke-dasharray: 4 4; fill: none; }
+  .dia .head { fill: var(--fg); }
+  .dia .headm { fill: var(--muted); }
+
+  ol.steps { margin: 0; padding-left: 1.4em; display: grid; gap: 8px; }
+  ol.steps li { padding-left: 0.2em; }
+  ol.steps li::marker { font-family: var(--font-mono); color: var(--accent); }
+  ul.changes { margin: 0; padding-left: 1.2em; display: grid; gap: 6px; }
+
+  @media (max-width: 600px) {
+    h1 { font-size: 1.5rem; }
+    figure { padding: 14px; }
+  }
+</style>
+
+<main>
+  <header class="prose">
+    <span class="eyebrow">caas · tenant cluster “testing”</span>
+    <h1>How the API server reaches a Service inside a tenant</h1>
+    <p>The tenant’s kube-apiserver runs as a pod on the k3s management cluster. It can route to worker node IPs, but not to ClusterIPs or pod IPs, which only exist inside the tenant’s Cilium overlay. Konnectivity fixes that with a tunnel the tenant opens toward the control plane. Addresses below are the real ones from the <code>testing</code> cluster; the webhook pod is an example.</p>
+  </header>
+
+  <figure>
+    <div class="scroll">
+      <svg class="dia" viewBox="0 0 1120 500" role="img" aria-label="With Konnectivity, the API server's dial to ClusterIP 10.96.31.56 goes over a unix socket to the konnectivity-server, down a tunnel the agent opened outbound through the UniFi gateway to 172.17.0.4 port 8132, and the agent on worker lab01 connects to the ClusterIP, which Cilium rewrites to pod 10.244.1.23 and carries over VXLAN to worker lab02.">
+        <defs>
+          <marker id="kp-ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" class="head"/>
+          </marker>
+          <marker id="kp-ahm" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" class="headm"/>
+          </marker>
+          <marker id="kp-aha" viewBox="0 0 10 10" refX="6" refY="5" markerWidth="4" markerHeight="4" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" class="acc"/>
+          </marker>
+        </defs>
+
+        <!-- end-to-end TLS -->
+        <polyline class="tls" points="280,130 280,26 1080,26 1080,362 1078,362" marker-end="url(#kp-ahm)"/>
+        <text class="s" x="680" y="18" text-anchor="middle">⑤ TLS session runs end to end: kube-apiserver ⇄ webhook pod (the tunnel only carries bytes)</text>
+
+        <!-- management cluster -->
+        <rect class="zone" x="16" y="40" width="340" height="440" rx="10"/>
+        <text class="zt" x="32" y="64">Management cluster · k3s</text>
+        <text class="s m" x="32" y="82">192.168.20.3–5</text>
+
+        <rect class="pod" x="40" y="96" width="292" height="230" rx="8"/>
+        <text class="s" x="56" y="116">Kamaji pod · ns testing</text>
+
+        <rect class="box" x="64" y="130" width="244" height="56" rx="6"/>
+        <text class="t" x="186" y="154" text-anchor="middle">kube-apiserver</text>
+        <text class="s" x="186" y="174" text-anchor="middle">egress: cluster → Konnectivity</text>
+
+        <line class="flow" x1="186" y1="186" x2="186" y2="248" marker-end="url(#kp-ah)"/>
+        <text class="t" x="196" y="212" style="font-size:12px">① DIAL_REQ</text>
+        <text class="s m" x="196" y="228">10.96.31.56:443</text>
+        <text class="s" x="176" y="222" text-anchor="end">unix socket</text>
+
+        <rect class="box" x="64" y="250" width="244" height="56" rx="6"/>
+        <text class="t" x="186" y="274" text-anchor="middle">konnectivity-server</text>
+        <text class="s" x="186" y="294" text-anchor="middle">sidecar container</text>
+
+        <rect class="box" x="64" y="380" width="244" height="50" rx="6"/>
+        <text class="t m" x="186" y="401" text-anchor="middle" style="font-size:12px">LoadBalancer 172.17.0.4</text>
+        <text class="s" x="186" y="419" text-anchor="middle">ports 6443 · 8132 · announced via BGP</text>
+
+        <!-- the tunnel (direction = who opened it) -->
+        <line class="tunnel" x1="186" y1="378" x2="186" y2="316" marker-end="url(#kp-aha)"/>
+        <line class="tunnel" x1="628" y1="405" x2="318" y2="405" marker-end="url(#kp-aha)"/>
+
+        <rect class="box" x="392" y="377" width="156" height="56" rx="6"/>
+        <text class="t" x="470" y="400" text-anchor="middle">UniFi gateway</text>
+        <text class="s" x="470" y="418" text-anchor="middle">routes · firewall</text>
+
+        <text class="acc" x="470" y="344" text-anchor="middle">tunnel opened by the agent</text>
+        <text class="s" x="470" y="360" text-anchor="middle">outbound to 172.17.0.4:8132</text>
+        <text class="t" x="470" y="458" text-anchor="middle" style="font-size:12px">② DIAL_REQ, then DATA</text>
+        <text class="s" x="470" y="474" text-anchor="middle">travel back down the tunnel</text>
+
+        <!-- tenant cluster -->
+        <rect class="zone" x="590" y="40" width="514" height="440" rx="10"/>
+        <text class="zt" x="606" y="64">Tenant cluster testing · VLAN 30</text>
+        <text class="s m" x="606" y="82">10.100.1.0/24</text>
+
+        <rect class="node" x="610" y="96" width="232" height="364" rx="8"/>
+        <text class="t" x="626" y="116" style="font-size:12px">worker lab01</text>
+        <text class="s m" x="626" y="132">10.100.1.10</text>
+
+        <rect class="box" x="630" y="200" width="192" height="70" rx="6"/>
+        <text class="t" x="726" y="222" text-anchor="middle">Cilium (eBPF)</text>
+        <text class="s m" x="726" y="240" text-anchor="middle">10.96.31.56:443</text>
+        <text class="s m" x="726" y="256" text-anchor="middle">→ 10.244.1.23:8443</text>
+
+        <rect class="box" x="630" y="377" width="192" height="56" rx="6"/>
+        <text class="t" x="726" y="400" text-anchor="middle">konnectivity-agent</text>
+        <text class="s" x="726" y="418" text-anchor="middle">DaemonSet</text>
+
+        <line class="flow" x1="726" y1="377" x2="726" y2="272" marker-end="url(#kp-ah)"/>
+        <text class="t" x="736" y="318" style="font-size:12px">③ connect()</text>
+        <text class="s" x="736" y="334">to the ClusterIP</text>
+
+        <rect class="node" x="862" y="96" width="232" height="364" rx="8"/>
+        <text class="t" x="878" y="116" style="font-size:12px">worker lab02</text>
+        <text class="s m" x="878" y="132">10.100.1.11</text>
+
+        <rect class="box" x="882" y="200" width="192" height="70" rx="6"/>
+        <text class="t" x="978" y="230" text-anchor="middle">Cilium</text>
+        <text class="s" x="978" y="248" text-anchor="middle">decapsulates</text>
+
+        <line class="flow" x1="822" y1="235" x2="880" y2="235" marker-end="url(#kp-ah)"/>
+        <text class="t" x="851" y="226" text-anchor="middle" style="font-size:11px">④ VXLAN</text>
+        <text class="s" x="851" y="252" text-anchor="middle" style="font-size:10px">UDP 8472</text>
+
+        <rect class="box" x="882" y="334" width="192" height="56" rx="6"/>
+        <text class="t" x="978" y="357" text-anchor="middle">webhook pod</text>
+        <text class="s m" x="978" y="375" text-anchor="middle">10.244.1.23:8443</text>
+
+        <line class="flow" x1="978" y1="270" x2="978" y2="332" marker-end="url(#kp-ah)"/>
+        <text class="t" x="988" y="306" style="font-size:11px">deliver</text>
+      </svg>
+    </div>
+    <figcaption>With Konnectivity: the API server’s dial to a ClusterIP is carried down a tunnel the agent opened, then made from inside the tenant, where Cilium turns it into a pod address. The thick blue line points the way the connection was opened; requests travel back along it.</figcaption>
+  </figure>
+
+  <section class="prose">
+    <h2>Step by step</h2>
+    <ol class="steps" start="0">
+      <li><strong>At startup</strong>, the agent on each worker dials <code>172.17.0.4:8132</code> and keeps that gRPC stream open. It is the same direction pods and kubelets already use, so it passes UniFi and the firewall once 8132 is allowed next to 6443.</li>
+      <li>You create an object that a webhook checks. kube-apiserver reads the webhook’s Service and gets its ClusterIP <code>10.96.31.56:443</code>. No DNS is involved. Its egress config sends the dial to the konnectivity-server over a unix socket.</li>
+      <li>The server forwards the dial request down a connected agent’s tunnel.</li>
+      <li>The agent makes an ordinary <code>connect()</code> to the ClusterIP. Cilium on lab01 rewrites it to a ready backend, <code>10.244.1.23:8443</code>, before any packet leaves.</li>
+      <li>The backend runs on lab02, so Cilium wraps the packet in VXLAN between the node IPs and Cilium on lab02 delivers it to the pod.</li>
+      <li>The API server’s TLS session runs end to end to the pod. It checks the webhook certificate against the <code>caBundle</code>; Konnectivity only carries bytes.</li>
+      <li>The AdmissionReview response returns the same way, and the connection closes. The tunnel stays up for the next call.</li>
+    </ol>
+  </section>
+
+  <figure>
+    <div class="scroll">
+      <svg class="dia" viewBox="0 0 1120 240" role="img" aria-label="Today, without Konnectivity, the API server reaches the kubelet on node IP 10.100.1.12 port 10250 through the UniFi gateway, but its dial to the webhook Service 10.96.31.56 and pod 10.244.1.23 has no route and times out.">
+        <defs>
+          <marker id="kp-ah2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" class="head"/>
+          </marker>
+        </defs>
+
+        <rect class="box" x="40" y="92" width="232" height="56" rx="6"/>
+        <text class="t" x="156" y="115" text-anchor="middle">kube-apiserver</text>
+        <text class="s" x="156" y="133" text-anchor="middle">Kamaji pod on k3s</text>
+
+        <rect class="box" x="470" y="92" width="156" height="56" rx="6"/>
+        <text class="t" x="548" y="115" text-anchor="middle">UniFi gateway</text>
+        <text class="s" x="548" y="133" text-anchor="middle">knows node subnets only</text>
+
+        <rect class="box" x="840" y="28" width="250" height="56" rx="6"/>
+        <text class="t" x="965" y="51" text-anchor="middle">kubelet</text>
+        <text class="s m" x="965" y="69" text-anchor="middle">10.100.1.12:10250 · node IP</text>
+
+        <rect class="box" x="840" y="160" width="250" height="56" rx="6"/>
+        <text class="t" x="965" y="183" text-anchor="middle">webhook Service</text>
+        <text class="s m" x="965" y="201" text-anchor="middle">10.96.31.56 → pod 10.244.1.23</text>
+
+        <!-- works: exec / logs -->
+        <line class="flow" x1="272" y1="108" x2="468" y2="108"/>
+        <polyline class="flow" points="626,108 740,56 838,56" marker-end="url(#kp-ah2)"/>
+        <text class="s" x="371" y="99" text-anchor="middle">exec · logs → node IP</text>
+        <text class="t" x="740" y="44" text-anchor="middle" style="font-size:12px">routable, allowed</text>
+
+        <!-- fails: webhook -->
+        <line class="flow" x1="272" y1="132" x2="468" y2="132"/>
+        <line class="flow" x1="626" y1="132" x2="694" y2="164"/>
+        <line class="bad" x1="694" y1="156" x2="710" y2="172"/>
+        <line class="bad" x1="710" y1="156" x2="694" y2="172"/>
+        <line class="ghost" x1="716" y1="172" x2="838" y2="188"/>
+        <text class="s" x="371" y="150" text-anchor="middle">webhook → overlay IP</text>
+        <text class="bad" x="702" y="198" text-anchor="middle">no route: i/o timeout</text>
+      </svg>
+    </div>
+    <figcaption>Today, without Konnectivity: the API server reaches kubelets on node IPs, so exec and logs work. ClusterIPs and pod IPs exist only inside the tenant, so a webhook call times out. We saw this as <code>dial tcp 10.244.0.106:80: i/o timeout</code>.</figcaption>
+  </figure>
+
+  <section class="prose">
+    <h2>What enabling it in caas changes</h2>
+    <ul class="changes">
+      <li>Add <code>konnectivity: {}</code> to the KamajiControlPlane addons in <code>internal/render</code>. Kamaji adds the server sidecar, the egress config, port 8132 on the LoadBalancer, and the agent DaemonSet.</li>
+      <li>Widen the firewall’s control-plane allow target from <code>tcp/6443</code> to <code>tcp/6443,8132</code>, so the agents can dial out.</li>
+      <li>Retest with <code>kubectl get --raw /api/v1/namespaces/ubuntu/services/http:web:80/proxy/</code>, which should then return the nginx page.</li>
+    </ul>
+  </section>
+</main>

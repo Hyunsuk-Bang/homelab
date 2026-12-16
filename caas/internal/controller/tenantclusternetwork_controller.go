@@ -46,7 +46,6 @@ func (r *TenantClusterNetworkReconciler) Reconcile(ctx context.Context, req ctrl
 	if err := r.Get(ctx, req.NamespacedName, tcn); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	ref := providerRef(tcn)
 
 	if !tcn.DeletionTimestamp.IsZero() {
 		if !controllerutil.ContainsFinalizer(tcn, networkFinalizer) {
@@ -54,7 +53,7 @@ func (r *TenantClusterNetworkReconciler) Reconcile(ctx context.Context, req ctrl
 		}
 		// A conflicting network was never provisioned; deleting its VLAN would hit the winner's.
 		if !meta.IsStatusConditionTrue(tcn.Status.Conditions, caasv1alpha1.NetworkConditionConflict) {
-			if err := r.Provider.DeleteNetwork(ctx, ref); err != nil {
+			if err := r.Provider.DeleteNetwork(ctx, providerSpec(tcn)); err != nil {
 				base := tcn.DeepCopy()
 				tcn.Status.Phase = caasv1alpha1.NetworkPhaseDeleting
 				setNetCond(tcn, caasv1alpha1.NetworkConditionReady, metav1.ConditionFalse, "DeleteFailed", err.Error())
@@ -157,12 +156,13 @@ func providerSpec(tcn *caasv1alpha1.TenantClusterNetwork) network.Spec {
 		})
 	}
 	return network.Spec{
-		Ref:          providerRef(tcn),
-		Name:         tcn.Spec.ClusterRef.Name,
-		Subnet:       tcn.Spec.NodeSubnet,
-		Gateway:      tcn.Spec.Gateway,
-		ManagedRange: allocator.HostRangeString(tcn.Spec.HostRange),
-		Isolation:    iso,
+		Ref:               providerRef(tcn),
+		Name:              tcn.Spec.ClusterRef.Name,
+		Subnet:            tcn.Spec.NodeSubnet,
+		Gateway:           tcn.Spec.Gateway,
+		ManagedRange:      allocator.HostRangeString(tcn.Spec.HostRange),
+		LoadBalancerRange: allocator.RangeString(tcn.Spec.LoadBalancerRange),
+		Isolation:         iso,
 	}
 }
 

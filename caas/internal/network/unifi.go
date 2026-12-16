@@ -30,15 +30,23 @@ type UnifiConfig struct {
 	// Site is a site UUID or a legacy site name ("default"), resolved to its UUID on first use.
 	Site               string
 	InsecureSkipVerify bool
+	// Firewall enables tenant isolation rules (legacy firewall, see unifi_firewall.go).
+	Firewall bool
 }
 
-// UnifiClient manages tenant networks via the UniFi Network Integration API.
+// UnifiClient manages tenant networks via the UniFi Network Integration API, and
+// isolation via the classic controller API (the Integration API only covers the
+// zone-based firewall).
 type UnifiClient struct {
 	cfg  UnifiConfig
 	http *http.Client
 
-	siteMu sync.Mutex
-	siteID string
+	siteMu   sync.Mutex
+	siteID   string
+	siteName string // legacy name ("default") used by the classic API
+
+	// fwMu serializes read-modify-write of the shared address groups.
+	fwMu sync.Mutex
 }
 
 func NewUnifi(cfg UnifiConfig) *UnifiClient {
@@ -111,13 +119,24 @@ type UnifiIpv4Config struct {
 }
 
 func (u *UnifiClient) EnsureNetwork(ctx context.Context, spec Spec) (Status, error) {
-	log := logf.FromContext(ctx)
-	if len(spec.Isolation.AllowInternal) > 0 {
-		// TODO: firewall; the Integration API network endpoints don't cover it.
-		log.Info("unifi: isolation/firewall not yet implemented — VLAN provides L2 separation only",
-			"cluster", spec.ClusterID, "vlan", spec.VLAN)
+	st, err := u.ensureVLAN(ctx, spec)
+	if err != nil {
+		return st, err
 	}
+	if !u.cfg.Firewall {
+		st.Message += " (firewall disabled)"
+		return st, nil
+	}
+	fw, err := u.ensureFirewall(ctx, spec)
+	if err != nil {
+		return Status{ResourceRefs: st.ResourceRefs}, fmt.Errorf("firewall: %w", err)
+	}
+	st.Message += "; " + fw
+	return st, nil
+}
 
+func (u *UnifiClient) ensureVLAN(ctx context.Context, spec Spec) (Status, error) {
+	log := logf.FromContext(ctx)
 	if spec.VLAN < 2 || spec.VLAN > 4009 {
 		return Status{}, fmt.Errorf("vlan %d out of range for UniFi (2-4009)", spec.VLAN)
 	}
@@ -156,7 +175,7 @@ func (u *UnifiClient) EnsureNetwork(ctx context.Context, spec Spec) (Status, err
 			return Status{}, fmt.Errorf("create network: %w", err)
 		}
 		log.Info("unifi: created network", "vlan", spec.VLAN, "name", desired.Name, "id", created.ID)
-		return Status{Ready: true, Message: "network created (no firewall)", ResourceRefs: map[string]string{"networkId": created.ID}}, nil
+		return Status{Ready: true, Message: "network created", ResourceRefs: map[string]string{"networkId": created.ID}}, nil
 	}
 
 	// List entries are overviews without the configuration.
@@ -170,7 +189,7 @@ func (u *UnifiClient) EnsureNetwork(ctx context.Context, spec Spec) (Status, err
 		}
 		log.Info("unifi: updated network", "vlan", spec.VLAN, "name", desired.Name, "id", existing.ID)
 	}
-	return Status{Ready: true, Message: "network present (no firewall)", ResourceRefs: map[string]string{"networkId": existing.ID}}, nil
+	return Status{Ready: true, Message: "network present", ResourceRefs: map[string]string{"networkId": existing.ID}}, nil
 }
 
 func matches(cur *UnifiNetwork, want *UnifiCreateRequest) bool {
@@ -193,7 +212,14 @@ func isAbsent(raw json.RawMessage) bool {
 	return s == "" || s == "null"
 }
 
-func (u *UnifiClient) DeleteNetwork(ctx context.Context, ref Ref) error {
+// DeleteNetwork drops the tenant from the firewall groups first, then deletes its network.
+func (u *UnifiClient) DeleteNetwork(ctx context.Context, spec Spec) error {
+	if u.cfg.Firewall {
+		if err := u.removeFirewall(ctx, spec); err != nil {
+			return fmt.Errorf("firewall: %w", err)
+		}
+	}
+	ref := spec.Ref
 	siteID, err := u.site(ctx)
 	if err != nil {
 		return err
@@ -238,6 +264,7 @@ type unifiSite struct {
 	Name              string `json:"name"`
 }
 
+// site returns the site UUID used by the Integration API.
 func (u *UnifiClient) site(ctx context.Context) (string, error) {
 	u.siteMu.Lock()
 	defer u.siteMu.Unlock()
@@ -252,13 +279,34 @@ func (u *UnifiClient) site(ctx context.Context) (string, error) {
 		u.siteID = ref
 		return ref, nil
 	}
+	return u.resolveSiteLocked(ctx, ref)
+}
+
+// legacySite returns the site's internal name ("default") used by the classic API.
+func (u *UnifiClient) legacySite(ctx context.Context) (string, error) {
+	u.siteMu.Lock()
+	defer u.siteMu.Unlock()
+	if u.siteName != "" {
+		return u.siteName, nil
+	}
+	ref := u.cfg.Site
+	if ref == "" {
+		ref = "default"
+	}
+	if _, err := u.resolveSiteLocked(ctx, ref); err != nil {
+		return "", err
+	}
+	return u.siteName, nil
+}
+
+func (u *UnifiClient) resolveSiteLocked(ctx context.Context, ref string) (string, error) {
 	sites, err := listAll[unifiSite](ctx, u, "/sites")
 	if err != nil {
 		return "", fmt.Errorf("list sites: %w", err)
 	}
 	for _, s := range sites {
-		if s.InternalReference == ref || strings.EqualFold(s.Name, ref) {
-			u.siteID = s.ID
+		if s.ID == ref || s.InternalReference == ref || strings.EqualFold(s.Name, ref) {
+			u.siteID, u.siteName = s.ID, s.InternalReference
 			return s.ID, nil
 		}
 	}
@@ -315,18 +363,32 @@ func isNotFound(err error) bool {
 }
 
 func (u *UnifiClient) request(ctx context.Context, method, path string, payload, out any) error {
-	endpoint := strings.TrimRight(u.cfg.URL, "/") + "/proxy/network/integration/v1" + path
+	buf, err := u.do(ctx, method, "/proxy/network/integration/v1", path, payload)
+	if err != nil {
+		return err
+	}
+	if out != nil && len(bytes.TrimSpace(buf)) > 0 {
+		if err := json.Unmarshal(buf, out); err != nil {
+			return fmt.Errorf("decode %s %s: %w", method, path, err)
+		}
+	}
+	return nil
+}
+
+// do sends one request below base and returns the body of a 2xx response.
+func (u *UnifiClient) do(ctx context.Context, method, base, path string, payload any) ([]byte, error) {
+	endpoint := strings.TrimRight(u.cfg.URL, "/") + base + path
 	var body io.Reader
 	if payload != nil {
 		b, err := json.Marshal(payload)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		body = bytes.NewReader(b)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, body)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req.Header.Set("X-API-KEY", u.cfg.APIKey)
 	req.Header.Set("Accept", "application/json")
@@ -335,22 +397,17 @@ func (u *UnifiClient) request(ctx context.Context, method, path string, payload,
 	}
 	resp, err := u.http.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	buf, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return &httpError{Method: method, Path: path, Status: resp.StatusCode, Body: truncate(string(buf), 300)}
+		return nil, &httpError{Method: method, Path: path, Status: resp.StatusCode, Body: truncate(string(buf), 300)}
 	}
-	if out != nil && len(bytes.TrimSpace(buf)) > 0 {
-		if err := json.Unmarshal(buf, out); err != nil {
-			return fmt.Errorf("decode %s %s: %w", method, path, err)
-		}
-	}
-	return nil
+	return buf, nil
 }
 
 func prefixOf(cidr string) (int, error) {

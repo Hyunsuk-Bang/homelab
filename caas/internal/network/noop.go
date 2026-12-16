@@ -26,7 +26,7 @@ func (Noop) EnsureNetwork(ctx context.Context, spec Spec) (Status, error) {
 	return Status{Ready: true, Message: "noop provider: network assumed provisioned out-of-band"}, nil
 }
 
-func (Noop) DeleteNetwork(ctx context.Context, ref Ref) error {
-	logf.FromContext(ctx).Info("noop network provider: skipping delete", "cluster", ref.ClusterID, "vlan", ref.VLAN)
+func (Noop) DeleteNetwork(ctx context.Context, spec Spec) error {
+	logf.FromContext(ctx).Info("noop network provider: skipping delete", "cluster", spec.ClusterID, "vlan", spec.VLAN)
 	return nil
 }

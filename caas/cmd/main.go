@@ -206,10 +206,11 @@ func main() {
 		if site == "" {
 			site = "default"
 		}
+		firewall := os.Getenv("UNIFI_FIREWALL") != "false"
 		netProvider = network.NewUnifi(network.UnifiConfig{
-			URL: u, APIKey: os.Getenv("UNIFI_API_KEY"), Site: site, InsecureSkipVerify: true,
+			URL: u, APIKey: os.Getenv("UNIFI_API_KEY"), Site: site, InsecureSkipVerify: true, Firewall: firewall,
 		})
-		setupLog.Info("network provider: unifi", "url", u, "site", site)
+		setupLog.Info("network provider: unifi", "url", u, "site", site, "firewall", firewall)
 	} else {
 		setupLog.Info("network provider: noop (provision networks out-of-band)")
 	}

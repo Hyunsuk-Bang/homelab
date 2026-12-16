@@ -31,7 +31,8 @@ first — Helm doesn't upgrade CRDs).
 
 Worker images: `ansible/image-builder` builds once onto the `templates-nfs` storage (NFS on
 192.168.10.16) and publishes a tagged local copy to every Proxmox node; the operator discovers
-them by tag.
+them by tag. A daily CronJob (`image-builder` namespace, `ansible/image-builder/watch.py`) keeps
+the newest patch of the newest 2 Kubernetes minors built — see `ansible/image-builder/README.md`.
 
 ## Key facts
 - Runs against the homelab via `ssh -i ~/.ssh/ansible hbang@192.168.20.3` (k3s0).

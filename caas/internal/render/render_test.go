@@ -200,3 +200,80 @@ func TestLoadBalancer(t *testing.T) {
 		t.Error("objects rendered without Cilium")
 	}
 }
+
+func TestBaseGrantsKubeletAPI(t *testing.T) {
+	tc := &caasv1alpha1.TenantCluster{}
+	tc.Name = "demo"
+	objs := Base(tc)
+	if len(objs) != 2 || objs[0].GetKind() != "ConfigMap" || objs[1].GetKind() != "ClusterResourceSet" {
+		t.Fatalf("Base objects = %v", objs)
+	}
+	data, _, _ := unstructured.NestedString(objs[0].Object, "data", "base.yaml")
+	for _, want := range []string{"kind: ClusterRoleBinding", "name: system:kubelet-api-admin", "name: kube-apiserver-kubelet-client"} {
+		if !strings.Contains(data, want) {
+			t.Errorf("base manifest missing %q", want)
+		}
+	}
+	if objs[0].GetName() != BaseName(tc) || objs[0].GetName() == LoadBalancerName(tc) {
+		t.Errorf("base ConfigMap name %q", objs[0].GetName())
+	}
+}
+
+func TestKonnectivityOptIn(t *testing.T) {
+	tc := &caasv1alpha1.TenantCluster{}
+	tc.Name = "demo"
+	addons, _, _ := unstructured.NestedMap(ControlPlane(tc).Object, "spec", "addons")
+	if _, ok := addons["konnectivity"]; ok {
+		t.Fatalf("konnectivity rendered without opting in: %v", addons)
+	}
+	tc.Spec.ControlPlane.Konnectivity = true
+	port, found, _ := unstructured.NestedInt64(ControlPlane(tc).Object, "spec", "addons", "konnectivity", "server", "port")
+	if !found || port != KonnectivityPort {
+		t.Fatalf("konnectivity server port = %d (found %v)", port, found)
+	}
+	mode, _, _ := unstructured.NestedString(ControlPlane(tc).Object, "spec", "addons", "konnectivity", "agent", "mode")
+	if mode != "DaemonSet" {
+		t.Errorf("agent mode = %q", mode)
+	}
+}
+
+func TestMetricsAddonsNeedKonnectivity(t *testing.T) {
+	tc := &caasv1alpha1.TenantCluster{}
+	tc.Name = "konn"
+	net := caasv1alpha1.TenantClusterNetworkSpec{NodeSubnet: "10.100.2.0/24"}
+	if MetricsAddons(tc, net) != nil {
+		t.Fatal("metrics add-ons rendered without Konnectivity")
+	}
+	if _, found, _ := unstructured.NestedSlice(kubeadmConfigTemplate(tc).Object, "spec", "template", "spec", "files"); found {
+		t.Fatal("kubelet serving patch rendered without Konnectivity")
+	}
+
+	tc.Spec.ControlPlane.Konnectivity = true
+	objs := MetricsAddons(tc, net)
+	if len(objs) != 2 || objs[0].GetName() != "konn-kubelet-csr-approver" || objs[1].GetName() != MetricsServerName(tc) {
+		t.Fatalf("add-ons = %v", objs)
+	}
+	vals, _, _ := unstructured.NestedString(objs[0].Object, "spec", "valuesTemplate")
+	for _, want := range []string{"providerRegex: ^konn-worker-.+$", `- "10.100.2.0/24"`, "bypassDnsResolution: true"} {
+		if !strings.Contains(vals, want) {
+			t.Errorf("approver values missing %q:\n%s", want, vals)
+		}
+	}
+	if sel, _, _ := unstructured.NestedStringMap(objs[1].Object, "spec", "clusterSelector", "matchLabels"); sel[caasv1alpha1.LabelCluster] != "konn" {
+		t.Errorf("metrics-server selector = %v", sel)
+	}
+
+	kct := kubeadmConfigTemplate(tc)
+	dir, _, _ := unstructured.NestedString(kct.Object, "spec", "template", "spec", "joinConfiguration", "patches", "directory")
+	files, _, _ := unstructured.NestedSlice(kct.Object, "spec", "template", "spec", "files")
+	if dir != "/etc/kubeadm/patches" || len(files) != 1 {
+		t.Fatalf("patch dir %q, files %v", dir, files)
+	}
+	f := files[0].(map[string]any)
+	if f["path"] != "/etc/kubeadm/patches/kubeletconfiguration+merge.yaml" || f["content"] != "serverTLSBootstrap: true\n" {
+		t.Errorf("patch file = %v", f)
+	}
+	if args, _, _ := unstructured.NestedStringMap(kct.Object, "spec", "template", "spec", "joinConfiguration", "nodeRegistration", "kubeletExtraArgs"); args["provider-id"] == "" {
+		t.Error("existing kubelet args lost")
+	}
+}

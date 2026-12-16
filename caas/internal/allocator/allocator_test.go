@@ -71,7 +71,7 @@ func TestAllocateFirstFree(t *testing.T) {
 	if lb := spec.LoadBalancerRange; lb == nil || lb.Start != "10.100.0.200" || lb.End != "10.100.0.250" {
 		t.Fatalf("unexpected load balancer range: %+v", lb)
 	}
-	if spec.ClusterRef != ref || !spec.Isolation.AllowInternet || len(spec.Isolation.AllowInternal) != 1 {
+	if spec.ClusterRef != ref || !spec.Isolation.AllowInternet || len(spec.Isolation.AllowInternal) != 2 {
 		t.Fatalf("unexpected ref/isolation: %+v", spec)
 	}
 	if err := ValidateSpec(spec); err != nil {

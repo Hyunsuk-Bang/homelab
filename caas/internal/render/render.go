@@ -16,6 +16,7 @@ package render
 import (
 	"fmt"
 	"net/netip"
+	"regexp"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -48,7 +49,21 @@ const (
 	// all tenants (reconcileStrategy Continuous).
 	ciliumRepo    = "https://helm.cilium.io"
 	ciliumVersion = "1.19.1"
+
+	// Metrics stack, installed only with Konnectivity (the API server reaches metrics-server
+	// through the tunnel). Bump a version here to upgrade every such tenant.
+	csrApproverRepo      = "https://postfinance.github.io/kubelet-csr-approver"
+	csrApproverVersion   = "1.2.15"
+	metricsServerRepo    = "https://kubernetes-sigs.github.io/metrics-server/"
+	metricsServerVersion = "3.14.0"
+
+	// kubeadm applies files named <target>+<patchtype>.yaml from this directory on join.
+	kubeadmPatchDir     = "/etc/kubeadm/patches"
+	kubeletServingPatch = kubeadmPatchDir + "/kubeletconfiguration+merge.yaml"
 )
+
+// KonnectivityPort is where the tenant's Konnectivity agents dial the control plane.
+const KonnectivityPort = 8132
 
 // GVKs the controller reads/deletes outside of rendering.
 const (
@@ -83,6 +98,14 @@ func ControlPlane(tc *caasv1alpha1.TenantCluster) *unstructured.Unstructured {
 	addons := map[string]any{"coreDNS": map[string]any{}}
 	if !KubeProxyReplaced(tc) {
 		addons["kubeProxy"] = map[string]any{}
+	}
+	if tc.Spec.ControlPlane.Konnectivity {
+		// Kamaji adds the server sidecar + egress selector, exposes the port on the control
+		// plane's LoadBalancer Service, and deploys the agent DaemonSet into the tenant.
+		addons["konnectivity"] = map[string]any{
+			"server": map[string]any{"port": int64(KonnectivityPort)},
+			"agent":  map[string]any{"mode": "DaemonSet"},
+		}
 	}
 	return obj(gvKamaji, "KamajiControlPlane", tc.Name, ClusterNamespace(tc), map[string]any{
 		"dataStoreName": "default",
@@ -205,20 +228,7 @@ func CNIName(tc *caasv1alpha1.TenantCluster) string {
 // announcements answer ARP for LoadBalancer IPs on the node VLAN; they require kube-proxy
 // replacement.
 func CNI(tc *caasv1alpha1.TenantCluster, net caasv1alpha1.TenantClusterNetworkSpec, apiHost string, apiPort int64) *unstructured.Unstructured {
-	return obj(gvAddonHelm, "HelmChartProxy", CNIName(tc), ClusterNamespace(tc), map[string]any{
-		"clusterSelector": map[string]any{
-			"matchLabels": map[string]any{caasv1alpha1.LabelCluster: tc.Name},
-		},
-		"repoURL":           ciliumRepo,
-		"chartName":         "cilium",
-		"version":           ciliumVersion,
-		"releaseName":       "cilium",
-		"namespace":         "kube-system",
-		"reconcileStrategy": "Continuous",
-		"options": map[string]any{
-			"takeOwnership": true,
-		},
-		"valuesTemplate": fmt.Sprintf(`ipam:
+	return helmChartProxy(tc, CNIName(tc), ciliumRepo, "cilium", ciliumVersion, "cilium", fmt.Sprintf(`ipam:
   mode: cluster-pool
   operator:
     clusterPoolIPv4PodCIDRList: [%q]
@@ -229,8 +239,99 @@ k8sServiceHost: %q
 k8sServicePort: %d
 l2announcements:
   enabled: true
-`, net.Pods, apiHost, apiPort),
+`, net.Pods, apiHost, apiPort))
+}
+
+// helmChartProxy renders a CAAPH HelmChartProxy installing chart into this one cluster
+// (selected by caas.hbang.io/cluster), kept in sync (Continuous). takeOwnership lets Helm
+// adopt objects created before CAAPH managed them.
+func helmChartProxy(tc *caasv1alpha1.TenantCluster, name, repo, chart, version, release, values string) *unstructured.Unstructured {
+	return obj(gvAddonHelm, "HelmChartProxy", name, ClusterNamespace(tc), map[string]any{
+		"clusterSelector": map[string]any{
+			"matchLabels": map[string]any{caasv1alpha1.LabelCluster: tc.Name},
+		},
+		"repoURL":           repo,
+		"chartName":         chart,
+		"version":           version,
+		"releaseName":       release,
+		"namespace":         "kube-system",
+		"reconcileStrategy": "Continuous",
+		"options":           map[string]any{"takeOwnership": true},
+		"valuesTemplate":    values,
 	})
+}
+
+// MetricsServerName is the HelmChartProxy installing metrics-server.
+func MetricsServerName(tc *caasv1alpha1.TenantCluster) string { return tc.Name + "-metrics-server" }
+
+// MetricsAddons renders, for a Konnectivity cluster, what kubectl top needs with full TLS
+// verification: kubelet-csr-approver (approves the kubelets' serving-certificate requests,
+// see kubeadmConfigTemplate) and metrics-server with its secure defaults. The approver only
+// approves nodes named <cluster>-worker-* whose IPs are inside the node subnet. nil without
+// Konnectivity: the API server couldn't reach metrics-server, and an unavailable aggregated
+// API breaks discovery (and namespace deletion) in the tenant.
+func MetricsAddons(tc *caasv1alpha1.TenantCluster, net caasv1alpha1.TenantClusterNetworkSpec) []*unstructured.Unstructured {
+	if !tc.Spec.ControlPlane.Konnectivity {
+		return nil
+	}
+	approver := helmChartProxy(tc, tc.Name+"-kubelet-csr-approver", csrApproverRepo, "kubelet-csr-approver",
+		csrApproverVersion, "kubelet-csr-approver", fmt.Sprintf(`providerRegex: ^%s-worker-.+$
+providerIpPrefixes:
+- %q
+bypassDnsResolution: true
+replicas: 1
+`, regexp.QuoteMeta(tc.Name), net.NodeSubnet))
+	metrics := helmChartProxy(tc, MetricsServerName(tc), metricsServerRepo, "metrics-server",
+		metricsServerVersion, "metrics-server", "")
+	return []*unstructured.Unstructured{approver, metrics}
+}
+
+// BaseName names the ClusterResourceSet and ConfigMap carrying objects every tenant needs.
+func BaseName(tc *caasv1alpha1.TenantCluster) string {
+	return tc.Name + "-base"
+}
+
+// baseManifest grants the API server's kubelet client (Kamaji's
+// kube-apiserver-kubelet-client cert) the kubelet API. Without it the kubelet's webhook
+// authorizer rejects nodes/proxy, so kubectl logs/exec/port-forward fail.
+const baseManifest = `apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: caas:apiserver-kubelet-client
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:kubelet-api-admin
+subjects:
+- apiGroup: rbac.authorization.k8s.io
+  kind: User
+  name: kube-apiserver-kubelet-client
+`
+
+// Base renders a ConfigMap with baseManifest plus a ClusterResourceSet (Reconcile strategy)
+// applying it to this one cluster. CAPI applies it once the control plane is reachable.
+func Base(tc *caasv1alpha1.TenantCluster) []*unstructured.Unstructured {
+	return resourceSet(tc, BaseName(tc), "base.yaml", baseManifest)
+}
+
+// resourceSet renders a ConfigMap holding manifest under key and a ClusterResourceSet that
+// applies it to this cluster only (selected by caas.hbang.io/cluster).
+func resourceSet(tc *caasv1alpha1.TenantCluster, name, key, manifest string) []*unstructured.Unstructured {
+	cm := &unstructured.Unstructured{}
+	cm.SetAPIVersion("v1")
+	cm.SetKind("ConfigMap")
+	cm.SetName(name)
+	cm.SetNamespace(ClusterNamespace(tc))
+	_ = unstructured.SetNestedStringMap(cm.Object, map[string]string{key: manifest}, "data")
+
+	crs := obj(gvAddonCRS, "ClusterResourceSet", name, ClusterNamespace(tc), map[string]any{
+		"clusterSelector": map[string]any{
+			"matchLabels": map[string]any{caasv1alpha1.LabelCluster: tc.Name},
+		},
+		"resources": []any{map[string]any{"kind": "ConfigMap", "name": name}},
+		"strategy":  "Reconcile",
+	})
+	return []*unstructured.Unstructured{cm, crs}
 }
 
 // LoadBalancerName names the ClusterResourceSet and ConfigMap carrying the tenant's LB config.
@@ -248,7 +349,6 @@ func LoadBalancer(tc *caasv1alpha1.TenantCluster, net caasv1alpha1.TenantCluster
 	if lb == nil || !KubeProxyReplaced(tc) {
 		return nil
 	}
-	name := LoadBalancerName(tc)
 	manifest := fmt.Sprintf(`apiVersion: cilium.io/v2
 kind: CiliumLoadBalancerIPPool
 metadata:
@@ -265,22 +365,7 @@ metadata:
 spec:
   loadBalancerIPs: true
 `, lb.Start, lb.End)
-
-	cm := &unstructured.Unstructured{}
-	cm.SetAPIVersion("v1")
-	cm.SetKind("ConfigMap")
-	cm.SetName(name)
-	cm.SetNamespace(ClusterNamespace(tc))
-	_ = unstructured.SetNestedStringMap(cm.Object, map[string]string{"cilium-lb.yaml": manifest}, "data")
-
-	crs := obj(gvAddonCRS, "ClusterResourceSet", name, ClusterNamespace(tc), map[string]any{
-		"clusterSelector": map[string]any{
-			"matchLabels": map[string]any{caasv1alpha1.LabelCluster: tc.Name},
-		},
-		"resources": []any{map[string]any{"kind": "ConfigMap", "name": name}},
-		"strategy":  "Reconcile",
-	})
-	return []*unstructured.Unstructured{cm, crs}
+	return resourceSet(tc, LoadBalancerName(tc), "cilium-lb.yaml", manifest)
 }
 
 // Workers renders the shared KubeadmConfigTemplate plus, per pool, a
@@ -299,20 +384,29 @@ func kubeadmConfigTemplate(tc *caasv1alpha1.TenantCluster) *unstructured.Unstruc
 	if len(keys) > 0 {
 		users = append(users, map[string]any{"name": "root", "sshAuthorizedKeys": keys})
 	}
-	return obj(gvBootstrap, "KubeadmConfigTemplate", tc.Name+kubeadmConfigSuffix, ClusterNamespace(tc), map[string]any{
-		"template": map[string]any{
-			"spec": map[string]any{
-				"joinConfiguration": map[string]any{
-					"nodeRegistration": map[string]any{
-						"kubeletExtraArgs": map[string]any{
-							"provider-id":   providerIDFromMeta,
-							"feature-gates": kubeletFeatureGates, // required on k8s 1.34
-						},
-					},
-				},
-				"users": users,
+	join := map[string]any{
+		"nodeRegistration": map[string]any{
+			"kubeletExtraArgs": map[string]any{
+				"provider-id":   providerIDFromMeta,
+				"feature-gates": kubeletFeatureGates, // required on k8s 1.34
 			},
 		},
+	}
+	spec := map[string]any{"joinConfiguration": join, "users": users}
+	if tc.Spec.ControlPlane.Konnectivity {
+		// The kubelet requests a serving certificate (with its IPs) from the cluster CA instead
+		// of self-signing one; kubelet-csr-approver approves it (MetricsAddons). Only takes
+		// effect on nodes created after this is set.
+		join["patches"] = map[string]any{"directory": kubeadmPatchDir}
+		spec["files"] = []any{map[string]any{
+			"path":        kubeletServingPatch,
+			"owner":       "root:root",
+			"permissions": "0644",
+			"content":     "serverTLSBootstrap: true\n",
+		}}
+	}
+	return obj(gvBootstrap, "KubeadmConfigTemplate", tc.Name+kubeadmConfigSuffix, ClusterNamespace(tc), map[string]any{
+		"template": map[string]any{"spec": spec},
 	})
 }
 

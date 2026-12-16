@@ -114,7 +114,8 @@ func (r *TenantClusterReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	// Kamaji only assigns the endpoint once the owning Cluster exists, so the Cluster
 	// must not be gated on the endpoint.
 	kcp := render.ControlPlane(tc)
-	for _, o := range []*unstructured.Unstructured{kcp, render.Cluster(tc, net), render.CredentialsSecret(tc, r.Proxmox)} {
+	bundle := []*unstructured.Unstructured{kcp, render.Cluster(tc, net), render.CredentialsSecret(tc, r.Proxmox)}
+	for _, o := range append(bundle, render.Base(tc)...) {
 		if err := r.apply(ctx, tc, o); err != nil {
 			return ctrl.Result{}, fmt.Errorf("apply %s/%s: %w", o.GetKind(), o.GetName(), err)
 		}
@@ -156,6 +157,7 @@ func (r *TenantClusterReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 
 	cniReady := r.reconcileCNI(ctx, tc, net, host, port, cpReady)
 	r.reconcileLoadBalancer(ctx, tc, net, cniReady)
+	r.reconcileMetrics(ctx, tc, net, cniReady)
 
 	allReady := netReady && cpReady && workersReady && cniReady
 	r.setCond(tc, caasv1alpha1.ConditionReady, boolToStatus(allReady), "Reconciled", "")
@@ -184,25 +186,53 @@ func (r *TenantClusterReconciler) reconcileCNI(ctx context.Context, tc *caasv1al
 		return false
 	}
 
+	return r.mirrorRelease(ctx, tc, caasv1alpha1.ConditionCNIReady, render.CNIName(tc), "Cilium")
+}
+
+// reconcileMetrics installs metrics-server + the kubelet serving-cert approver on Konnectivity
+// clusters once Cilium is up, and mirrors metrics-server's release into MetricsReady.
+func (r *TenantClusterReconciler) reconcileMetrics(ctx context.Context, tc *caasv1alpha1.TenantCluster, net caasv1alpha1.TenantClusterNetworkSpec, cniReady bool) {
+	objs := render.MetricsAddons(tc, net)
+	if objs == nil {
+		meta.RemoveStatusCondition(&tc.Status.Conditions, caasv1alpha1.ConditionMetricsReady)
+		return
+	}
+	if !cniReady {
+		r.setCond(tc, caasv1alpha1.ConditionMetricsReady, metav1.ConditionFalse, "AwaitingCNI", "waiting for Cilium")
+		return
+	}
+	for _, o := range objs {
+		if err := r.apply(ctx, tc, o); err != nil {
+			r.setCond(tc, caasv1alpha1.ConditionMetricsReady, metav1.ConditionFalse, "ApplyFailed",
+				fmt.Sprintf("apply %s/%s: %v", o.GetKind(), o.GetName(), err))
+			return
+		}
+	}
+	r.mirrorRelease(ctx, tc, caasv1alpha1.ConditionMetricsReady, render.MetricsServerName(tc), "metrics-server")
+}
+
+// mirrorRelease copies the Ready state of the HelmReleaseProxy CAAPH created for the named
+// HelmChartProxy into condType, and returns it.
+func (r *TenantClusterReconciler) mirrorRelease(ctx context.Context, tc *caasv1alpha1.TenantCluster, condType, hcpName, what string) bool {
 	hrps := &unstructured.UnstructuredList{}
 	hrps.SetAPIVersion(render.HelmReleaseProxyAPIVersion)
 	hrps.SetKind("HelmReleaseProxyList")
 	if err := r.List(ctx, hrps, client.InNamespace(render.ClusterNamespace(tc)),
-		client.MatchingLabels{render.HelmChartProxyNameLabel: render.CNIName(tc)}); err != nil {
-		r.setCond(tc, caasv1alpha1.ConditionCNIReady, metav1.ConditionFalse, "ListFailed", err.Error())
+		client.MatchingLabels{render.HelmChartProxyNameLabel: hcpName}); err != nil {
+		r.setCond(tc, condType, metav1.ConditionFalse, "ListFailed", err.Error())
 		return false
 	}
 	if len(hrps.Items) == 0 {
-		r.setCond(tc, caasv1alpha1.ConditionCNIReady, metav1.ConditionFalse, "AwaitingRelease",
-			"waiting for CAAPH to create the Cilium HelmReleaseProxy")
+		r.setCond(tc, condType, metav1.ConditionFalse, "AwaitingRelease",
+			fmt.Sprintf("waiting for CAAPH to create the %s HelmReleaseProxy", what))
 		return false
 	}
-	ready, msg := proxyReady(&hrps.Items[0])
+	ready, msg := proxyReady(&hrps.Items[0], what)
 	reason := "Installing"
 	if ready {
 		reason = "Installed"
 	}
-	r.setCond(tc, caasv1alpha1.ConditionCNIReady, boolToStatus(ready), reason, msg)
+	r.setCond(tc, condType, boolToStatus(ready), reason, msg)
 	return ready
 }
 
@@ -249,7 +279,7 @@ func (r *TenantClusterReconciler) reconcileLoadBalancer(ctx context.Context, tc 
 	cond(metav1.ConditionFalse, "Applying", "waiting for the ClusterResourceSet to apply "+lbRange)
 }
 
-func proxyReady(hrp *unstructured.Unstructured) (bool, string) {
+func proxyReady(hrp *unstructured.Unstructured, what string) (bool, string) {
 	release, _, _ := unstructured.NestedString(hrp.Object, "status", "status")
 	conds, _, _ := unstructured.NestedSlice(hrp.Object, "status", "conditions")
 	for _, c := range conds {
@@ -259,11 +289,11 @@ func proxyReady(hrp *unstructured.Unstructured) (bool, string) {
 		}
 		msg, _ := cm["message"].(string)
 		if msg == "" {
-			msg = fmt.Sprintf("cilium release %s", orDefault(release, "pending"))
+			msg = fmt.Sprintf("%s release %s", what, orDefault(release, "pending"))
 		}
 		return cm["status"] == string(metav1.ConditionTrue), msg
 	}
-	return false, fmt.Sprintf("cilium release %s", orDefault(release, "pending"))
+	return false, fmt.Sprintf("%s release %s", what, orDefault(release, "pending"))
 }
 
 // reconcileDelete order: orphan CAAPH proxies → Cluster (VMs go while capmox's creds Secret

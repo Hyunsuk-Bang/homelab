@@ -74,6 +74,8 @@ spec:
           valueFrom: {secretKeyRef: {name: {{ $unifiSecret }}, key: apiKey}}
         - name: UNIFI_SITE
           valueFrom: {secretKeyRef: {name: {{ $unifiSecret }}, key: site}}
+        - name: UNIFI_FIREWALL
+          value: {{ .Values.unifi.firewall | quote }}
         {{- end }}
         ports:
         {{- if .Values.web.enabled }}

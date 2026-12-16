@@ -72,6 +72,12 @@ spec:
                 description: ControlPlaneSpec configures the Kamaji hosted control
                   plane.
                 properties:
+                  konnectivity:
+                    description: |-
+                      Konnectivity adds Kamaji's Konnectivity addon: an agent in the tenant tunnels out to the
+                      control plane (tcp/8132) so the API server can reach pod and Service IPs (admission
+                      webhooks, aggregated APIs such as metrics-server, service proxy).
+                    type: boolean
                   replicas:
                     default: 3
                     format: int32

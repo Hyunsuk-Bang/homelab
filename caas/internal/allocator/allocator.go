@@ -217,7 +217,12 @@ func Build(cfg Config, ref caasv1alpha1.ClusterReference, vlan int, subnet netip
 func (c Config) isolation() caasv1alpha1.NetworkIsolation {
 	iso := caasv1alpha1.NetworkIsolation{AllowInternet: true}
 	if c.ControlPlaneVIPPool != "" {
-		iso.AllowInternal = []caasv1alpha1.NetworkTarget{{CIDR: c.ControlPlaneVIPPool, Protocol: "tcp", Ports: []int{6443}}}
+		// 6443: API server. 8132: Konnectivity agents tunnelling out. One target per port, so
+		// each becomes its own single-port firewall rule.
+		iso.AllowInternal = []caasv1alpha1.NetworkTarget{
+			{CIDR: c.ControlPlaneVIPPool, Protocol: "tcp", Ports: []int{6443}},
+			{CIDR: c.ControlPlaneVIPPool, Protocol: "tcp", Ports: []int{8132}},
+		}
 	}
 	return iso
 }

@@ -30,7 +30,10 @@ const (
 	// ConditionLoadBalancerReady: the Cilium LB IP pool + L2 policy were applied to the
 	// tenant. Informational; it does not gate Ready.
 	ConditionLoadBalancerReady = "LoadBalancerReady"
-	ConditionReady             = "Ready"
+	// ConditionMetricsReady: metrics-server (and the kubelet serving-cert approver) is installed,
+	// so kubectl top works. Only set with Konnectivity; informational, does not gate Ready.
+	ConditionMetricsReady = "MetricsReady"
+	ConditionReady        = "Ready"
 )
 
 // Phases for TenantCluster.status.phase.
@@ -65,6 +68,11 @@ type ControlPlaneSpec struct {
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:default=3
 	Replicas int32 `json:"replicas"`
+	// Konnectivity adds Kamaji's Konnectivity addon: an agent in the tenant tunnels out to the
+	// control plane (tcp/8132) so the API server can reach pod and Service IPs (admission
+	// webhooks, aggregated APIs such as metrics-server, service proxy).
+	// +optional
+	Konnectivity bool `json:"konnectivity,omitempty"`
 }
 
 // CNISpec selects the CNI installed into the tenant cluster (Phase 2).

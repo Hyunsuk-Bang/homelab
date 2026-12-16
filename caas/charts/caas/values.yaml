@@ -69,3 +69,7 @@ unifi:
   url: ""              # e.g. https://192.168.20.1
   apiKey: ""
   site: default
+  # Tenant isolation on the UniFi legacy firewall: tenants can't reach other private networks
+  # (except the control-plane VIPs on 6443 and other tenants' LoadBalancer IPs); internal
+  # networks can still reach tenants. "false" is a kill switch (existing rules stay).
+  firewall: "true"

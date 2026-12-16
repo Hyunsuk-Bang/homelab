@@ -1,6 +1,6 @@
 # internal/network
 
-Vendor-agnostic provider that realizes a tenant's VLAN network (and, later, isolation) on the
+Vendor-agnostic provider that realizes a tenant's VLAN network and isolation on the
 site's network controller. Only the `TenantClusterNetwork` controller calls it.
 
 - `provider.go` — the `Provider` interface (`EnsureNetwork`/`DeleteNetwork`/`Name`) + `Spec`,
@@ -18,6 +18,19 @@ site's network controller. Only the `TenantClusterNetwork` controller calls it.
 Provider is selected in `cmd/main.go` from env (`UNIFI_URL`/`UNIFI_API_KEY`/`UNIFI_SITE` →
 unifi, else noop), creds from the `unifi-credentials` Secret.
 
-**Not yet implemented: firewall/isolation.** The `Isolation` field is plumbed through but the
-UniFi provider only logs it — so VLANs give L2 separation while inter-VLAN routing still allows
-tenant↔tenant. This is the designed next increment. See `_docs/network-provider.md`.
+- `unifi_firewall.go` — tenant isolation on the UniFi **legacy** firewall via the *classic*
+  controller API (`/proxy/network/api/s/<site name>/rest/firewall{group,rule}`, same API key; the
+  Integration API only covers the zone-based firewall, which this site doesn't run). Shared address
+  groups `caas-hbang-tenant-subnets` / `-tenant-lb` / `-private` + fixed shared rules:
+  LAN_IN 20000 accept established/related · 20001 accept tenants→tenant LB ranges · 20010–20089
+  accept tenants→each `AllowInternal` target (CP VIPs tcp/6443) · 20090 drop tenants→RFC1918 ·
+  LAN_LOCAL 20091 drop tenants→gateway. Internal→tenants and tenants→internet need no rule
+  (default accept). A tenant joins/leaves by group membership; the last one out deletes every caas
+  rule/group. Refuses an index held by an unmanaged rule. User rule indexes live at 20000+/40000+
+  on this controller (2xxx is rejected). Kill switch: `UNIFI_FIREWALL=false` (chart
+  `unifi.firewall`), which leaves existing rules in place. Known gap: editing a network's
+  `loadBalancerRange` in place leaves the old range in the LB group until full teardown.
+  Tested against a fake classic API in `unifi_firewall_test.go`.
+
+`DeleteNetwork` takes the full `Spec` (group membership is keyed on subnet + LB range). See
+`_docs/network-provider.md` for the original design.

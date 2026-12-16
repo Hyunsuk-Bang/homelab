@@ -23,12 +23,14 @@ const testSiteID = "88f7af54-98f8-306a-a1c7-c9349722b1f6"
 type fakeUnifi struct {
 	mu     sync.Mutex
 	nets   map[string]*UnifiNetwork
+	groups map[string]*fwGroup
+	rules  map[string]*fwRule
 	nextID int
 	calls  []string
 }
 
 func newFake(nets ...UnifiNetwork) *fakeUnifi {
-	f := &fakeUnifi{nets: map[string]*UnifiNetwork{}}
+	f := &fakeUnifi{nets: map[string]*UnifiNetwork{}, groups: map[string]*fwGroup{}, rules: map[string]*fwRule{}}
 	for i := range nets {
 		n := nets[i]
 		f.nets[n.ID] = &n
@@ -41,6 +43,11 @@ func (f *fakeUnifi) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer f.mu.Unlock()
 	if r.Header.Get("X-API-KEY") != "k" {
 		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	if legacyPath, ok := strings.CutPrefix(r.URL.Path, "/proxy/network/api/s/default/rest/"); ok {
+		f.calls = append(f.calls, r.Method+" legacy/"+legacyPath)
+		f.serveLegacy(w, r, legacyPath)
 		return
 	}
 	const base = "/proxy/network/integration/v1"
@@ -196,13 +203,13 @@ func TestDeleteNetwork(t *testing.T) {
 	u := client(t, f, testSiteID)
 	ctx := context.Background()
 
-	if err := u.DeleteNetwork(ctx, Ref{VLAN: 30}); err != nil {
+	if err := u.DeleteNetwork(ctx, Spec{Ref: Ref{VLAN: 30}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := u.DeleteNetwork(ctx, Ref{VLAN: 31}); err != nil {
+	if err := u.DeleteNetwork(ctx, Spec{Ref: Ref{VLAN: 31}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := u.DeleteNetwork(ctx, Ref{VLAN: 30}); err != nil {
+	if err := u.DeleteNetwork(ctx, Spec{Ref: Ref{VLAN: 30}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := f.nets["a"]; ok {

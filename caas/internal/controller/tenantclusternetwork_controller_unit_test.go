@@ -38,7 +38,7 @@ func (f *fakeProvider) EnsureNetwork(_ context.Context, s network.Spec) (network
 	f.ensured = append(f.ensured, s.VLAN)
 	return network.Status{Ready: true, Message: "ok", ResourceRefs: map[string]string{"networkId": "n1"}}, nil
 }
-func (f *fakeProvider) DeleteNetwork(_ context.Context, r network.Ref) error {
+func (f *fakeProvider) DeleteNetwork(_ context.Context, r network.Spec) error {
 	if f.deleteErr != nil {
 		return f.deleteErr
 	}

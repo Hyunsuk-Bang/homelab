@@ -1,0 +1,323 @@
+<title>Tenant API via Envoy NodePort</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
+<style>
+  /* Layout: one reading column; one wide figure (scrolls sideways on phones), then short sections. */
+  :root {
+    --bg: #f6f7f9;
+    --surface: #ffffff;
+    --fg: #1b2230;
+    --muted: #5d6779;
+    --line: #d5dae3;
+    --accent: #1f6fb8;   /* the end-to-end TLS session */
+    --nat: #a35a00;      /* a field rewritten at this hop */
+    --font-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+    --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #12161d; --surface: #1a1f28; --fg: #e3e7ee; --muted: #9aa4b5;
+      --line: #2f3746; --accent: #5aa7ec; --nat: #f0b354; color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #12161d; --surface: #1a1f28; --fg: #e3e7ee; --muted: #9aa4b5;
+    --line: #2f3746; --accent: #5aa7ec; --nat: #f0b354; color-scheme: dark;
+  }
+
+  body {
+    background: var(--bg);
+    color: var(--fg);
+    font-family: var(--font-body);
+    font-size: 16px;
+    line-height: 1.6;
+  }
+  main {
+    max-width: 1280px;
+    margin: 0 auto;
+    padding-block: 40px 64px;
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+    display: grid;
+    gap: 28px;
+  }
+  .prose { max-width: 70ch; display: grid; gap: 12px; min-width: 0; }
+  h1 { font-size: 1.9rem; line-height: 1.2; margin: 0; font-weight: 600; text-wrap: balance; }
+  h2 { font-size: 1.2rem; margin: 0; font-weight: 600; text-wrap: balance; }
+  p { margin: 0; }
+  .eyebrow {
+    font-size: 0.75rem; letter-spacing: 0.08em; text-transform: uppercase;
+    color: var(--muted); font-weight: 500;
+  }
+  code { font-family: var(--font-mono); font-size: 0.88em; }
+
+  figure {
+    margin: 0;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 20px;
+    display: grid;
+    gap: 14px;
+    min-width: 0;
+  }
+  .scroll { overflow-x: auto; }
+  .dia { display: block; width: 100%; min-width: 1060px; height: auto; color: var(--fg); }
+  figcaption { color: var(--muted); font-size: 0.95rem; max-width: 85ch; }
+
+  .dia text { fill: currentColor; font-family: var(--font-body); }
+  .dia .t { font-size: 13px; font-weight: 600; }
+  .dia .s { font-size: 11px; fill: var(--muted); }
+  .dia .m { font-family: var(--font-mono); font-size: 11px; }
+  .dia .zt { font-size: 13px; font-weight: 600; }
+  .dia .zone { fill: var(--fg); fill-opacity: 0.035; stroke: var(--line); stroke-width: 1.5; }
+  .dia .node { fill: none; stroke: var(--line); stroke-width: 1.5; }
+  .dia .pod { fill: var(--surface); stroke: var(--muted); stroke-width: 1; stroke-dasharray: 5 4; }
+  .dia .box { fill: var(--surface); stroke: var(--fg); stroke-opacity: 0.55; stroke-width: 1.2; }
+  .dia .cell { fill: var(--bg); stroke: var(--line); stroke-width: 1; }
+  .dia .flow { stroke: var(--fg); stroke-width: 1.6; fill: none; }
+  .dia .ghost { stroke: var(--muted); stroke-width: 1.2; stroke-dasharray: 4 4; fill: none; }
+  .dia .tls { stroke: var(--accent); stroke-width: 2.5; stroke-dasharray: 7 5; fill: none; }
+  .dia text.acc { fill: var(--accent); font-size: 12px; font-weight: 600; }
+  .dia .head { fill: var(--fg); }
+  .dia .headm { fill: var(--muted); }
+  .dia .heada { fill: var(--accent); }
+  .dia .badge { fill: var(--fg); }
+  .dia text.bn { fill: var(--bg); font-size: 11px; font-weight: 600; font-family: var(--font-mono); }
+  .dia .chg { fill: var(--nat); font-weight: 600; }
+
+  .table-wrap { overflow-x: auto; }
+  table { border-collapse: collapse; font-size: 0.95rem; min-width: 560px; }
+  th, td { text-align: left; padding: 8px 14px 8px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: 0.75rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); font-weight: 500; }
+  td.yes { color: var(--accent); font-weight: 600; }
+
+  ol.steps, ul.notes { margin: 0; padding-left: 1.4em; display: grid; gap: 8px; }
+  ol.steps li::marker { font-family: var(--font-mono); color: var(--accent); }
+
+  @media (max-width: 600px) {
+    h1 { font-size: 1.5rem; }
+    figure { padding: 14px; }
+  }
+</style>
+
+<main>
+  <header class="prose">
+    <span class="eyebrow">caas · test rig on vault-dev · 2026-11-17</span>
+    <h1>How a tenant pod reaches its API server through Envoy</h1>
+    <p>Pods find the API server through the <code>kubernetes</code> Service, <code>10.96.0.1:443</code>. With <code>--endpoint-reconciler-type=none</code>, the API server no longer fills that Service's EndpointSlice. A Job on the management cluster writes it instead, listing all three management nodes on Envoy's NodePort <code>30643</code>. The figure follows one connection from the <code>apitest</code> pod. Addresses are the real ones from the test; ports marked as examples are illustrative.</p>
+  </header>
+
+  <figure>
+    <div class="scroll">
+      <svg class="dia" viewBox="0 0 1240 650" role="img" aria-label="A pod dials 10.96.0.1 port 443. Cilium on the tenant worker rewrites the destination to management node 192.168.20.4 port 30643 and masquerades the source to node IP 10.100.3.10. The UniFi gateway routes it from VLAN 32 to VLAN 20, allowed by rule 20012. Cilium on k3s1 rewrites it to the Envoy pod 172.16.0.22 port 6443 on k3s0, with source 192.168.20.4. Envoy matches the listener port to vault-dev and opens a new TCP connection to a kube-apiserver pod, 172.16.2.100 port 6443 on k3s2. The TLS session runs unbroken from the pod to kube-apiserver.">
+        <defs>
+          <marker id="ep-ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" class="head"/>
+          </marker>
+          <marker id="ep-ahm" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" class="headm"/>
+          </marker>
+          <marker id="ep-aha" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" class="heada"/>
+          </marker>
+        </defs>
+
+        <!-- end-to-end TLS -->
+        <polyline class="tls" points="157,108 157,36 1101,36 1101,136" marker-end="url(#ep-aha)"/>
+        <text class="acc" x="629" y="26" text-anchor="middle">One TLS session, apitest ⇄ kube-apiserver. Nothing in between decrypts it, so nothing in between needs SNI.</text>
+
+        <!-- tenant worker -->
+        <rect class="zone" x="16" y="52" width="282" height="420" rx="10"/>
+        <text class="zt" x="32" y="76">vault-dev worker VM</text>
+        <text class="s m" x="32" y="94">VLAN 32 · 10.100.3.10</text>
+
+        <rect class="pod" x="44" y="108" width="226" height="58" rx="8"/>
+        <text class="t" x="157" y="132" text-anchor="middle">apitest pod</text>
+        <text class="m" x="157" y="152" text-anchor="middle">10.244.0.187</text>
+
+        <line class="flow" x1="157" y1="166" x2="157" y2="204" marker-end="url(#ep-ah)"/>
+        <circle class="badge" cx="138" cy="186" r="9"/><text class="bn" x="138" y="190" text-anchor="middle">1</text>
+        <text class="s" x="168" y="190">dial 10.96.0.1:443</text>
+
+        <rect class="box" x="44" y="206" width="226" height="70" rx="6"/>
+        <text class="t" x="157" y="228" text-anchor="middle">Cilium on the pod's veth</text>
+        <text class="s" x="157" y="246" text-anchor="middle">ClusterIP 10.96.0.1 → EndpointSlice</text>
+        <text class="m" x="157" y="264" text-anchor="middle">picks 192.168.20.4:30643</text>
+
+        <line class="flow" x1="157" y1="276" x2="157" y2="312" marker-end="url(#ep-ah)"/>
+        <circle class="badge" cx="138" cy="294" r="9"/><text class="bn" x="138" y="298" text-anchor="middle">2</text>
+        <text class="s" x="168" y="298">DNAT</text>
+
+        <rect class="box" x="44" y="314" width="226" height="56" rx="6"/>
+        <text class="t" x="157" y="336" text-anchor="middle">Cilium masquerade</text>
+        <text class="s" x="157" y="356" text-anchor="middle">source → node IP on leaving the overlay</text>
+
+        <rect class="pod" x="44" y="394" width="226" height="64" rx="8"/>
+        <text class="t" x="157" y="414" text-anchor="middle" style="font-size:12px">EndpointSlice default/kubernetes</text>
+        <text class="m" x="157" y="432" text-anchor="middle">192.168.20.3 · .4 · .5 : 30643</text>
+        <text class="s" x="157" y="449" text-anchor="middle">written from mgmt · reconciler=none</text>
+        <polyline class="ghost" points="270,426 284,426 284,241 272,241" marker-end="url(#ep-ahm)"/>
+
+        <!-- gateway -->
+        <rect class="zone" x="326" y="262" width="188" height="150" rx="10"/>
+        <text class="zt" x="342" y="286">UniFi gateway</text>
+        <text class="s" x="342" y="304">routes VLAN 32 → VLAN 20</text>
+        <rect class="box" x="342" y="316" width="156" height="78" rx="6"/>
+        <text class="m" x="420" y="338" text-anchor="middle">LAN_IN 20012 accept</text>
+        <text class="m" x="420" y="356" text-anchor="middle">tcp/30643 → .3 .4 .5</text>
+        <text class="s" x="420" y="380" text-anchor="middle">evaluated before 20090 drop</text>
+
+        <line class="flow" x1="270" y1="342" x2="324" y2="342" marker-end="url(#ep-ah)"/>
+        <circle class="badge" cx="298" cy="326" r="9"/><text class="bn" x="298" y="330" text-anchor="middle">3</text>
+
+        <!-- management cluster -->
+        <rect class="zone" x="538" y="52" width="686" height="420" rx="10"/>
+        <text class="zt" x="554" y="76">Management k3s · VLAN 20</text>
+        <text class="s" x="554" y="94">Envoy Gateway's NodePort 30643 is open on every node</text>
+
+        <rect class="node" x="554" y="108" width="206" height="348" rx="8"/>
+        <text class="t" x="570" y="130">k3s1</text>
+        <text class="m" x="606" y="130">192.168.20.4</text>
+        <rect class="node" x="776" y="108" width="206" height="348" rx="8"/>
+        <text class="t" x="792" y="130">k3s0</text>
+        <text class="m" x="828" y="130">192.168.20.3</text>
+        <rect class="node" x="998" y="108" width="206" height="348" rx="8"/>
+        <text class="t" x="1014" y="130">k3s2</text>
+        <text class="m" x="1050" y="130">192.168.20.5</text>
+
+        <!-- k3s1 -->
+        <rect class="pod" x="570" y="164" width="174" height="56" rx="8"/>
+        <text class="s" x="657" y="186" text-anchor="middle">vault-dev kube-apiserver</text>
+        <text class="m" x="657" y="206" text-anchor="middle">172.16.1.183</text>
+
+        <rect class="box" x="570" y="290" width="174" height="102" rx="6"/>
+        <text class="t" x="657" y="312" text-anchor="middle">Cilium NodePort</text>
+        <text class="m" x="657" y="332" text-anchor="middle">:30643 · eTP Cluster</text>
+        <text class="m" x="657" y="352" text-anchor="middle">DNAT → 172.16.0.22:6443</text>
+        <text class="m" x="657" y="372" text-anchor="middle">SNAT src → 192.168.20.4</text>
+
+        <line class="flow" x1="514" y1="342" x2="568" y2="342" marker-end="url(#ep-ah)"/>
+        <circle class="badge" cx="541" cy="326" r="9"/><text class="bn" x="541" y="330" text-anchor="middle">4</text>
+
+        <!-- k3s0: Envoy -->
+        <rect class="pod" x="792" y="270" width="174" height="132" rx="8"/>
+        <text class="t" x="879" y="292" text-anchor="middle">Envoy proxy pod</text>
+        <text class="m" x="879" y="310" text-anchor="middle">172.16.0.22</text>
+        <text class="s" x="879" y="332" text-anchor="middle">Gateway tenant-api</text>
+        <text class="s" x="879" y="348" text-anchor="middle">listener :6443 = vault-dev</text>
+        <text class="s" x="879" y="364" text-anchor="middle">TCPRoute → svc vault-dev</text>
+        <text class="s" x="879" y="384" text-anchor="middle">copies bytes, never sees TLS</text>
+
+        <line class="flow" x1="744" y1="342" x2="790" y2="342" marker-end="url(#ep-ah)"/>
+        <circle class="badge" cx="767" cy="326" r="9"/><text class="bn" x="767" y="330" text-anchor="middle">5</text>
+
+        <!-- k3s2: kube-apiserver -->
+        <rect class="pod" x="1014" y="138" width="174" height="134" rx="8"/>
+        <text class="t" x="1101" y="160" text-anchor="middle">kube-apiserver</text>
+        <text class="m" x="1101" y="178" text-anchor="middle">172.16.2.100:6443</text>
+        <text class="s" x="1101" y="200" text-anchor="middle">terminates TLS</text>
+        <text class="s" x="1101" y="216" text-anchor="middle">no SNI → default cert</text>
+        <text class="s" x="1101" y="232" text-anchor="middle">SANs include 10.96.0.1</text>
+        <text class="s" x="1101" y="248" text-anchor="middle">checks the SA token</text>
+
+        <polyline class="flow" points="966,320 990,320 990,206 1012,206" marker-end="url(#ep-ah)"/>
+        <circle class="badge" cx="990" cy="262" r="9"/><text class="bn" x="990" y="266" text-anchor="middle">6</text>
+
+        <polyline class="ghost" points="879,270 879,192 746,192" marker-end="url(#ep-ahm)"/>
+        <text class="s" x="812" y="184" text-anchor="middle">or the other replica</text>
+
+        <!-- packets on the wire -->
+        <text class="s" x="16" y="500">Packet at each step. Ports marked as examples are illustrative; <tspan class="chg">amber</tspan> = the field rewritten at that step.</text>
+
+        <rect class="cell" x="16" y="512" width="196" height="122" rx="6"/>
+        <circle class="badge" cx="34" cy="534" r="9"/><text class="bn" x="34" y="538" text-anchor="middle">1</text>
+        <text class="t" x="50" y="538" style="font-size:12px">Leaves the pod</text>
+        <text class="m" x="30" y="564">10.244.0.187:51234</text>
+        <text class="m" x="30" y="582">→ 10.96.0.1:443</text>
+        <text class="s" x="30" y="612">the app dialed the ClusterIP</text>
+
+        <rect class="cell" x="218" y="512" width="196" height="122" rx="6"/>
+        <circle class="badge" cx="236" cy="534" r="9"/><text class="bn" x="236" y="538" text-anchor="middle">2</text>
+        <text class="t" x="252" y="538" style="font-size:12px">After Cilium DNAT</text>
+        <text class="m" x="232" y="564">10.244.0.187:51234</text>
+        <text class="m" x="232" y="582">→ <tspan class="chg">192.168.20.4:30643</tspan></text>
+        <text class="s" x="232" y="612">1 of the 3 slice entries</text>
+
+        <rect class="cell" x="420" y="512" width="196" height="122" rx="6"/>
+        <circle class="badge" cx="438" cy="534" r="9"/><text class="bn" x="438" y="538" text-anchor="middle">3</text>
+        <text class="t" x="454" y="538" style="font-size:12px">On VLAN 32</text>
+        <text class="m" x="434" y="564"><tspan class="chg">10.100.3.10:40112</tspan></text>
+        <text class="m" x="434" y="582">→ 192.168.20.4:30643</text>
+        <text class="s" x="434" y="612">masqueraded to the node IP</text>
+
+        <rect class="cell" x="622" y="512" width="196" height="122" rx="6"/>
+        <circle class="badge" cx="640" cy="534" r="9"/><text class="bn" x="640" y="538" text-anchor="middle">4</text>
+        <text class="t" x="656" y="538" style="font-size:12px">On VLAN 20</text>
+        <text class="m" x="636" y="564">10.100.3.10:40112</text>
+        <text class="m" x="636" y="582">→ 192.168.20.4:30643</text>
+        <text class="s" x="636" y="612">routed, no NAT; rule 20012</text>
+
+        <rect class="cell" x="824" y="512" width="196" height="122" rx="6"/>
+        <circle class="badge" cx="842" cy="534" r="9"/><text class="bn" x="842" y="538" text-anchor="middle">5</text>
+        <text class="t" x="858" y="538" style="font-size:12px">k3s1 → k3s0</text>
+        <text class="m" x="838" y="564"><tspan class="chg">192.168.20.4:52001</tspan></text>
+        <text class="m" x="838" y="582">→ <tspan class="chg">172.16.0.22:6443</tspan></text>
+        <text class="s" x="838" y="612">NodePort DNAT + SNAT</text>
+
+        <rect class="cell" x="1026" y="512" width="196" height="122" rx="6"/>
+        <circle class="badge" cx="1044" cy="534" r="9"/><text class="bn" x="1044" y="538" text-anchor="middle">6</text>
+        <text class="t" x="1060" y="538" style="font-size:12px">Envoy → apiserver</text>
+        <text class="m" x="1040" y="564"><tspan class="chg">172.16.0.22:38870</tspan></text>
+        <text class="m" x="1040" y="582">→ <tspan class="chg">172.16.2.100:6443</tspan></text>
+        <text class="s" x="1040" y="612">a second, separate TCP connection</text>
+      </svg>
+    </div>
+    <figcaption>Steps 1–5 are one TCP connection whose addresses are rewritten three times (on the pod's veth, on leaving the tenant node, and by the NodePort on k3s1). At step 6, Envoy ends that connection and opens a new one to a control-plane pod. The TLS bytes ride through both unchanged.</figcaption>
+  </figure>
+
+  <section class="prose">
+    <h2>Why the missing SNI doesn't matter</h2>
+    <p>In-cluster clients connect to <code>https://10.96.0.1:443</code>. SNI may only carry a hostname, never an IP address, so Go's TLS client sends no <code>server_name</code> at all. That rules out one design and leaves another:</p>
+    <ul class="notes">
+      <li><strong>Envoy can't route by hostname.</strong> A <code>TLSRoute</code> matches the SNI hostname, and there isn't one. A <code>TCPRoute</code> doesn't look inside TLS at all: <em>the port the connection arrived on</em> picks the tenant. Port 30643 means vault-dev, so every additional tenant needs its own listener and NodePort.</li>
+      <li><strong>kube-apiserver serves its default certificate.</strong> With no SNI to match, it presents its normal serving certificate. Kamaji put <code>10.96.0.1</code> and <code>kubernetes.default.svc</code> in that certificate's SANs, so the pod's check against its service-account <code>ca.crt</code> passes. The pod never learns that the backend was a mgmt node IP.</li>
+    </ul>
+  </section>
+
+  <section class="prose">
+    <h2>What each hop looks at</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Hop</th><th>Decides by</th><th>Reads TLS?</th></tr></thead>
+        <tbody>
+          <tr><td>Tenant Cilium</td><td><code>10.96.0.1:443</code> → the EndpointSlice written from mgmt</td><td>no</td></tr>
+          <tr><td>UniFi gateway</td><td>destination IP and port (rule 20012)</td><td>no</td></tr>
+          <tr><td>Mgmt Cilium</td><td>NodePort <code>30643</code> → the Envoy pod</td><td>no</td></tr>
+          <tr><td>Envoy</td><td>the listener port → <code>TCPRoute</code> → Service <code>vault-dev</code>'s pods</td><td>no</td></tr>
+          <tr><td>kube-apiserver</td><td>terminates TLS, then authenticates the token</td><td class="yes">yes</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="prose">
+    <h2>The reply</h2>
+    <ol class="steps">
+      <li>kube-apiserver answers Envoy on connection 6. Envoy copies the bytes onto the connection it accepted at step 5.</li>
+      <li>k3s0 sends them to <code>192.168.20.4</code>, the address k3s1 put as the source. Cilium on k3s1 reverses its NAT, so the packet leaves as <code>192.168.20.4:30643 → 10.100.3.10</code>.</li>
+      <li>The gateway lets it back into VLAN 32 under rule 20000, which accepts established connections.</li>
+      <li>The tenant node reverses the masquerade. The pod's veth then reverses the DNAT, so the packet arrives from <code>10.96.0.1:443</code>: the address the app dialed.</li>
+    </ol>
+  </section>
+
+  <section class="prose">
+    <h2>Cases the figure leaves out</h2>
+    <ul class="notes">
+      <li><strong>The pod picks k3s0.</strong> Envoy runs on k3s0, so the NodePort delivers locally and skips the SNAT at step 5. Envoy then sees the tenant node IP <code>10.100.3.10</code>, as the access log showed for about a third of connections.</li>
+      <li><strong>Which control-plane pod.</strong> Envoy balances each new connection across the <code>vault-dev</code> Service's pods. Across 30 test requests, both replicas served traffic.</li>
+      <li><strong>The <code>externalTrafficPolicy: Local</code> trap.</strong> Envoy Gateway's default. With it, k3s1 and k3s2 have no backend for outside traffic and silently drop the SYN at step 4. Only the node running Envoy answers. <code>Cluster</code> fixes that, as does running Envoy as a DaemonSet.</li>
+    </ul>
+  </section>
+</main>

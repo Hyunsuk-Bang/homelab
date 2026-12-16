@@ -45,3 +45,18 @@ doesn't work until Cilium is up), plus `l2announcements.enabled` (which requires
 `CiliumL2AnnouncementPolicy` (all LB IPs, all nodes), and a CAPI **ClusterResourceSet**
 (`strategy: Reconcile`) that pushes it into the tenant. nil when there's no LB range or no
 Cilium.
+
+**Base objects.** `Base` renders `<name>-base` (ConfigMap + ClusterResourceSet, applied with the
+Cluster) carrying what every tenant needs: a ClusterRoleBinding granting
+`system:kubelet-api-admin` to `kube-apiserver-kubelet-client`. Kamaji doesn't create it, and
+without it kubectl logs/exec/port-forward fail with `Forbidden ... nodes/proxy`. Both CRS
+bundles share `resourceSet`.
+
+**Metrics stack (Konnectivity clusters only).** With `controlPlane.konnectivity`, the worker
+KubeadmConfigTemplate writes `/etc/kubeadm/patches/kubeletconfiguration+merge.yaml`
+(`serverTLSBootstrap: true`) and points `joinConfiguration.patches` at it, so kubelets get CA-signed
+serving certs with their IPs (new nodes only). `MetricsAddons` adds two CAAPH HelmChartProxies:
+kubelet-csr-approver (approves `kubelet-serving` CSRs for `<cluster>-worker-*` nodes with IPs in the
+node subnet; the controller-manager never auto-approves those) and metrics-server with secure
+defaults (no `--kubelet-insecure-tls`). Not installed without Konnectivity: an unreachable
+aggregated API breaks discovery and namespace deletion in the tenant.

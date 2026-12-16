@@ -75,6 +75,10 @@ type Spec struct {
 	// Gateway is the L3 gateway / SVI address the provider configures, e.g.
 	// 10.30.0.1.
 	Gateway string
+	// LoadBalancerRange ("a.b.c.d-a.b.c.e", empty if none) holds the tenant's
+	// LoadBalancer Service IPs. Other tenants may reach it (inter-cluster calls)
+	// even though they may not reach each other's nodes.
+	LoadBalancerRange string
 	// ManagedRange is the static IP range capmox assigns to worker VMs
 	// (e.g. 10.30.0.10-10.30.0.250). Providers must NOT run DHCP over this range;
 	// the simplest compliant behaviour is to disable DHCP on the network entirely.
@@ -102,8 +106,9 @@ type Provider interface {
 	// EnsureNetwork idempotently converges the tenant network + isolation to spec.
 	EnsureNetwork(ctx context.Context, spec Spec) (Status, error)
 	// DeleteNetwork removes the tenant network and its rules. Idempotent: a missing
-	// network is success.
-	DeleteNetwork(ctx context.Context, ref Ref) error
+	// network is success. It gets the full Spec because shared isolation state
+	// (e.g. address groups) is keyed on the subnet and LB range.
+	DeleteNetwork(ctx context.Context, spec Spec) error
 	// Name identifies the implementation for logs, conditions and status.
 	Name() string
 }
