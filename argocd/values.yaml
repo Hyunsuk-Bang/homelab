@@ -1,0 +1,30 @@
+# Argo CD on the kubespray management cluster (mgmt01-03).
+#
+# Lean on purpose: one replica of each component, no Dex, no notifications, admin login.
+# Installed once by hand (see README.md), then Argo CD manages itself from this file
+# (apps/argocd.yaml). Chart: argo-helm argo-cd 10.20.12 (Argo CD v3.6.6).
+#
+# The chart's default resource.exclusions are kept on purpose: they already leave out
+# Cilium's runtime objects (CiliumIdentity, CiliumEndpoint, CiliumEndpointSlice), which
+# carry pod labels and must never be pruned, plus Endpoints/EndpointSlices and Leases.
+
+global:
+  # The UI is LAN-only, on the LoadBalancer IP below (announced to the UniFi over BGP).
+  domain: 172.17.255.11
+
+configs:
+  params:
+    # argocd-server keeps serving TLS (self-signed certificate).
+    server.insecure: false
+
+dex:
+  enabled: false
+
+notifications:
+  enabled: false
+
+server:
+  service:
+    type: LoadBalancer
+    annotations:
+      lbipam.cilium.io/ips: "172.17.255.11"

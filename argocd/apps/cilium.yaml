@@ -1,0 +1,43 @@
+# Cilium, the management cluster's CNI (kube-proxy replacement, BGP, Gateway API), from the
+# same values file it was installed with.
+#
+# Careful with this one: a bad sync can cut the cluster's networking, Argo CD included.
+# - Never prune.
+# - The chart generates a new CA and Hubble server certificate on every render; Argo CD
+#   ignores their data and keeps the live certificates (RespectIgnoreDifferences), otherwise
+#   the app would always be out of sync and every sync would rotate them.
+# - Sync is manual until the first sync has been reviewed; then automate it here.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: cilium
+  namespace: argocd
+spec:
+  project: default
+  sources:
+    - repoURL: https://helm.cilium.io
+      chart: cilium
+      targetRevision: 1.20.5
+      helm:
+        releaseName: cilium
+        valueFiles:
+          - $values/ansible/kubespray/cilium-values.yaml
+    - repoURL: https://github.com/Hyunsuk-Bang/homelab.git
+      targetRevision: master
+      ref: values
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: kube-system
+  ignoreDifferences:
+    - kind: Secret
+      name: cilium-ca
+      namespace: kube-system
+      jsonPointers: [/data]
+    - kind: Secret
+      name: hubble-server-certs
+      namespace: kube-system
+      jsonPointers: [/data]
+  syncPolicy:
+    syncOptions:
+      - RespectIgnoreDifferences=true
+      - ServerSideApply=true

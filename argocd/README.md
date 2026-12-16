@@ -1,0 +1,43 @@
+# Argo CD (management cluster)
+
+Argo CD runs on the kubespray management cluster (mgmt01-03) and deploys from this repo's
+`master` branch. Every file in `apps/` is an Application; `apps/root.yaml` is the app of apps
+that syncs them (itself included).
+
+| Application | Source | Sync |
+|---|---|---|
+| `root` | `argocd/apps/` | automated, prune |
+| `argocd` | argo-helm `argo-cd` 10.20.12 + `argocd/values.yaml` | automated, prune |
+| `caas` | `caas/charts/caas` (image tag in `apps/caas.yaml`) | automated, prune |
+| `edge` | `edge/` (Gateway, cloudflared, routes) | automated, prune |
+| `gateway-api-crds` | `gateway-api/v1.6.3/` | automated, **never prunes** |
+| `cilium` | `cilium` 1.20.5 + `ansible/kubespray/cilium-values.yaml` | **manual** (CNI), never prunes |
+
+Left out on purpose (installed by other tools): kube-vip (kubespray static pods), the Cluster
+API providers and cert-manager (`clusterctl`), Kamaji (Helm, for now).
+
+## UI
+
+LAN only: https://172.17.255.11 (LoadBalancer IP announced over BGP; self-signed certificate).
+User `admin`. Read the initial password yourself, and change it after the first login:
+
+```
+kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d; echo
+```
+
+## Bootstrap (fresh cluster)
+
+```
+helm repo add argo-cd https://argoproj.github.io/argo-helm
+helm install argocd argo-cd/argo-cd --version 10.20.12 -n argocd --create-namespace \
+  -f argocd/values.yaml
+kubectl apply -f argocd/apps/root.yaml
+```
+
+From then on, change things by pushing to `master`.
+
+## Secrets
+
+Nothing secret is in Git (this repo is public). Created by hand and referenced by name:
+`caas-system/proxmox-credentials`, `caas-system/unifi-credentials`, `edge/cloudflared-token`.
+Argo CD doesn't track them, so it never prunes them.

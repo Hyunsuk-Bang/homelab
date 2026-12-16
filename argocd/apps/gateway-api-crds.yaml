@@ -1,0 +1,21 @@
+# Gateway API v1.6.3 standard CRDs (what Cilium 1.20 needs). Never pruned: deleting a CRD
+# deletes every object of that kind, so removing a file here must not do that.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: gateway-api-crds
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/Hyunsuk-Bang/homelab.git
+    targetRevision: master
+    path: gateway-api/v1.6.3
+  destination:
+    server: https://kubernetes.default.svc
+  syncPolicy:
+    automated:
+      prune: false
+      selfHeal: true
+    syncOptions:
+      - ServerSideApply=true # HTTPRoute's CRD is too big for client-side apply

@@ -1,0 +1,24 @@
+# The internet edge: the edge Gateway, cloudflared, and hand-written routes (edge/).
+# The cloudflared tunnel token Secret is created by hand and isn't in Git; Argo CD doesn't
+# track it, so it is never pruned. EndpointSlices are excluded from Argo CD by default, so
+# the hand-written one in edge/routes/ is applied by hand and left alone here.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: edge
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/Hyunsuk-Bang/homelab.git
+    targetRevision: master
+    path: edge
+    directory:
+      recurse: true
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: edge
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true

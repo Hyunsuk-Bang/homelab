@@ -1,0 +1,35 @@
+# The caas operator (cluster-as-a-service), from its in-repo chart. Bump image.tag here to roll
+# out a new build (images are on Docker Hub, banghsk99/caas). Unlike `helm upgrade`, Argo CD
+# also applies the chart's CRDs (crds/), so API changes roll out with the operator.
+#
+# Secrets proxmox-credentials and unifi-credentials exist in caas-system and are not in Git.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: caas
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/Hyunsuk-Bang/homelab.git
+    targetRevision: master
+    path: caas/charts/caas
+    helm:
+      releaseName: caas
+      valuesObject:
+        image:
+          tag: 0.2.8-dev
+        proxmox:
+          existingSecret: proxmox-credentials
+        unifi:
+          enabled: true
+          existingSecret: unifi-credentials
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: caas-system
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - ServerSideApply=true
