@@ -18,7 +18,9 @@ spec:
       releaseName: caas
       valuesObject:
         image:
-          tag: 0.2.8-dev
+          tag: 0.2.9-dev
+        edge:
+          gateway: edge/edge
         proxmox:
           existingSecret: proxmox-credentials
         unifi:

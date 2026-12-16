@@ -12,3 +12,4 @@
 
 # Embedded assets
 !internal/web/templates/**
+!internal/edge/crds/*.yaml
