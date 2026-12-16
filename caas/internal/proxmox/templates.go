@@ -4,13 +4,11 @@ Copyright 2026.
 Licensed under the Apache License, Version 2.0 (the "License").
 */
 
-// Package proxmox discovers worker image templates on the Proxmox cluster by tag.
 package proxmox
 
 import (
 	"context"
 	"crypto/tls"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"sort"
@@ -19,10 +17,10 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/util/version"
+
+	pve "github.com/hbang/caas/pkg/proxmox"
 )
 
-// TagPrefix marks a host-local worker template; the rest of the tag is the Kubernetes
-// version (caas-k8s-v1.34.3). Golden images on shared storage use a different tag.
 const TagPrefix = "caas-k8s-"
 
 type Template struct {
@@ -36,14 +34,13 @@ type Config struct {
 	TokenID            string
 	Secret             string
 	InsecureSkipVerify bool
-	// CacheTTL bounds how stale discovery may be; 0 means 30s.
+
 	CacheTTL time.Duration
 }
 
 type Client struct {
-	base, auth string
-	ttl        time.Duration
-	http       *http.Client
+	api *pve.ProxmoxClient
+	ttl time.Duration
 
 	mu     sync.Mutex
 	cached []Template
@@ -55,65 +52,31 @@ func New(cfg Config) *Client {
 	if ttl == 0 {
 		ttl = 30 * time.Second
 	}
+	base := strings.TrimSuffix(strings.TrimSuffix(cfg.URL, "/"), "/api2/json")
+	hc := &http.Client{Timeout: 15 * time.Second, Transport: &http.Transport{
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: cfg.InsecureSkipVerify}, //nolint:gosec // self-signed PVE certs
+	}}
 	return &Client{
-		base: strings.TrimSuffix(strings.TrimSuffix(cfg.URL, "/"), "/api2/json"),
-		auth: fmt.Sprintf("PVEAPIToken=%s=%s", cfg.TokenID, cfg.Secret),
-		ttl:  ttl,
-		http: &http.Client{Timeout: 15 * time.Second, Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: cfg.InsecureSkipVerify}, //nolint:gosec // self-signed PVE certs
-		}},
+		api: pve.New(base+"/api2/json", cfg.TokenID, cfg.Secret, pve.WithHTTPClient(hc)),
+		ttl: ttl,
 	}
 }
 
-// Templates returns the tagged templates on online nodes, cached for the TTL.
 func (c *Client) Templates(ctx context.Context) ([]Template, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.cached != nil && time.Since(c.at) < c.ttl {
 		return c.cached, nil
 	}
-	res, err := c.resources(ctx)
-	if err != nil {
-		return nil, err
-	}
-	c.cached, c.at = parse(res), time.Now()
-	return c.cached, nil
-}
-
-type resource struct {
-	Type     string `json:"type"`
-	Node     string `json:"node"`
-	Status   string `json:"status"`
-	VMID     int    `json:"vmid"`
-	Template int    `json:"template"`
-	Tags     string `json:"tags"`
-}
-
-func (c *Client) resources(ctx context.Context) ([]resource, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/api2/json/cluster/resources", nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", c.auth)
-	resp, err := c.http.Do(req)
+	res, err := c.api.Cluster().Resources(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("proxmox: %w", err)
 	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("proxmox: GET /cluster/resources: HTTP %d", resp.StatusCode)
-	}
-	var body struct {
-		Data []resource `json:"data"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-		return nil, fmt.Errorf("proxmox: decode resources: %w", err)
-	}
-	return body.Data, nil
+	c.cached, c.at = parse(*res), time.Now()
+	return c.cached, nil
 }
 
-// parse keeps one template per (node, version), the highest VMID, skipping offline nodes.
-func parse(res []resource) []Template {
+func parse(res pve.ClusterResources) []Template {
 	online := map[string]bool{}
 	for _, r := range res {
 		if r.Type == "node" && r.Status == "online" {
@@ -123,10 +86,10 @@ func parse(res []resource) []Template {
 	type key struct{ node, ver string }
 	best := map[key]Template{}
 	for _, r := range res {
-		if r.Type != "qemu" || r.Template != 1 || !online[r.Node] {
+		if r.Type != "qemu" || !bool(r.Template) || !online[r.Node] {
 			continue
 		}
-		for _, tag := range strings.FieldsFunc(r.Tags, func(c rune) bool { return c == ';' || c == ',' || c == ' ' }) {
+		for _, tag := range r.Tags {
 			v, ok := strings.CutPrefix(tag, TagPrefix)
 			if !ok {
 				continue
@@ -156,7 +119,6 @@ func parse(res []resource) []Template {
 	return out
 }
 
-// Versions lists the distinct versions, newest first.
 func Versions(ts []Template) []string {
 	seen := map[string]bool{}
 	var out []string
@@ -177,7 +139,6 @@ func Versions(ts []Template) []string {
 	return out
 }
 
-// ForVersion returns the templates for one version, ordered by node.
 func ForVersion(ts []Template, v string) []Template {
 	var out []Template
 	for _, t := range ts {

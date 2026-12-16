@@ -8,7 +8,7 @@ site's network controller. Only the `TenantClusterNetwork` controller calls it.
   (the operator never enumerates peer tenants); resources are ownership-tagged.
 - `noop.go` — default when no controller is configured: logs intent, assumes out-of-band
   provisioning (the VLANs in `--network-vlan-range` must then already exist).
-- `unifi.go` — UniFi impl via the official Network Integration API
+- `unifi.go` — UniFi impl (`Unifi`; every call goes through `pkg/unifi`) via the official Network Integration API
   (`/proxy/network/integration/v1/sites/<siteId>/networks`) with `X-API-KEY`. `UNIFI_SITE` may be
   the site UUID or the legacy name (`default`), resolved once via `GET /sites`. Creates/updates/
   deletes a `GATEWAY`-managed network named `caas-hbang-vlan-<vlan>`; adopts (and renames) legacy

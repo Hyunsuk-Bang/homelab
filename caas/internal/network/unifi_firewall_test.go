@@ -14,9 +14,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/hbang/caas/pkg/unifi"
 )
 
-// serveLegacy emulates the classic API's firewallgroup / firewallrule collections.
 func (f *fakeUnifi) serveLegacy(w http.ResponseWriter, r *http.Request, path string) {
 	kind, id, _ := strings.Cut(path, "/")
 	reply := func(data any) {
@@ -30,13 +31,13 @@ func (f *fakeUnifi) serveLegacy(w http.ResponseWriter, r *http.Request, path str
 	case "firewallgroup":
 		switch {
 		case r.Method == http.MethodGet && id == "":
-			out := []fwGroup{}
+			out := []unifi.FirewallGroup{}
 			for _, g := range f.groups {
 				out = append(out, *g)
 			}
 			reply(out)
 		case r.Method == http.MethodPost:
-			var g fwGroup
+			var g unifi.FirewallGroup
 			_ = json.NewDecoder(r.Body).Decode(&g)
 			if len(g.Members) == 0 {
 				fail("api.err.FirewallGroupEmpty")
@@ -45,9 +46,9 @@ func (f *fakeUnifi) serveLegacy(w http.ResponseWriter, r *http.Request, path str
 			f.nextID++
 			g.ID = fmt.Sprintf("g%d", f.nextID)
 			f.groups[g.ID] = &g
-			reply([]fwGroup{g})
+			reply([]unifi.FirewallGroup{g})
 		case r.Method == http.MethodPut:
-			var g fwGroup
+			var g unifi.FirewallGroup
 			_ = json.NewDecoder(r.Body).Decode(&g)
 			if _, ok := f.groups[id]; !ok {
 				w.WriteHeader(http.StatusNotFound)
@@ -59,7 +60,7 @@ func (f *fakeUnifi) serveLegacy(w http.ResponseWriter, r *http.Request, path str
 			}
 			g.ID = id
 			f.groups[id] = &g
-			reply([]fwGroup{g})
+			reply([]unifi.FirewallGroup{g})
 		case r.Method == http.MethodDelete:
 			for _, rule := range f.rules {
 				if slices.Contains(rule.SrcFirewallGroupIDs, id) || slices.Contains(rule.DstFirewallGroupIDs, id) {
@@ -73,13 +74,13 @@ func (f *fakeUnifi) serveLegacy(w http.ResponseWriter, r *http.Request, path str
 	case "firewallrule":
 		switch {
 		case r.Method == http.MethodGet && id == "":
-			out := []fwRule{}
+			out := []unifi.FirewallRule{}
 			for _, rule := range f.rules {
 				out = append(out, *rule)
 			}
 			reply(out)
 		case r.Method == http.MethodPost || r.Method == http.MethodPut:
-			var rule fwRule
+			var rule unifi.FirewallRule
 			_ = json.NewDecoder(r.Body).Decode(&rule)
 			if rule.RuleIndex < 20000 || (rule.RuleIndex > 23999 && rule.RuleIndex < 40000) {
 				fail("api.err.FirewallRuleIndexOutOfRange")
@@ -100,7 +101,7 @@ func (f *fakeUnifi) serveLegacy(w http.ResponseWriter, r *http.Request, path str
 			}
 			rule.ID = id
 			f.rules[id] = &rule
-			reply([]fwRule{rule})
+			reply([]unifi.FirewallRule{rule})
 		case r.Method == http.MethodDelete:
 			delete(f.rules, id)
 			reply([]any{})
@@ -110,7 +111,7 @@ func (f *fakeUnifi) serveLegacy(w http.ResponseWriter, r *http.Request, path str
 	}
 }
 
-func fwClient(t *testing.T, f *fakeUnifi) *UnifiClient {
+func fwClient(t *testing.T, f *fakeUnifi) *Unifi {
 	u := client(t, f, "default")
 	u.cfg.Firewall = true
 	return u
@@ -128,7 +129,7 @@ func tenant(vlan int, lb string) Spec {
 	}
 }
 
-func (f *fakeUnifi) group(name string) *fwGroup {
+func (f *fakeUnifi) group(name string) *unifi.FirewallGroup {
 	for _, g := range f.groups {
 		if g.Name == name {
 			return g
@@ -137,7 +138,7 @@ func (f *fakeUnifi) group(name string) *fwGroup {
 	return nil
 }
 
-func (f *fakeUnifi) rule(name string) *fwRule {
+func (f *fakeUnifi) rule(name string) *unifi.FirewallRule {
 	for _, r := range f.rules {
 		if r.Name == name {
 			return r
@@ -241,7 +242,7 @@ func TestFirewallRepairsDrift(t *testing.T) {
 
 func TestFirewallRefusesUnmanagedIndex(t *testing.T) {
 	f := newFake()
-	f.rules["x"] = &fwRule{ID: "x", Name: "my rule", Ruleset: rulesetLanIn, RuleIndex: fwIdxDropPrivate}
+	f.rules["x"] = &unifi.FirewallRule{ID: "x", Name: "my rule", Ruleset: rulesetLanIn, RuleIndex: fwIdxDropPrivate}
 	u := fwClient(t, f)
 	_, err := u.EnsureNetwork(context.Background(), tenant(30, ""))
 	if err == nil || !strings.Contains(err.Error(), "unmanaged rule") {
@@ -254,8 +255,8 @@ func TestFirewallRefusesUnmanagedIndex(t *testing.T) {
 
 func TestFirewallRemoveTenants(t *testing.T) {
 	f := newFake()
-	f.groups["mine"] = &fwGroup{ID: "mine", Name: "user group", GroupType: "address-group", Members: []string{"192.168.0.5"}}
-	f.rules["user"] = &fwRule{ID: "user", Name: "user rule", Ruleset: rulesetLanIn, RuleIndex: 20500}
+	f.groups["mine"] = &unifi.FirewallGroup{ID: "mine", Name: "user group", GroupType: "address-group", Members: []string{"192.168.0.5"}}
+	f.rules["user"] = &unifi.FirewallRule{ID: "user", Name: "user rule", Ruleset: rulesetLanIn, RuleIndex: 20500}
 	u := fwClient(t, f)
 	ctx := context.Background()
 
@@ -266,7 +267,6 @@ func TestFirewallRemoveTenants(t *testing.T) {
 		}
 	}
 
-	// a held the only LB range: its rule and group go, the rest stays.
 	if err := u.DeleteNetwork(ctx, a); err != nil {
 		t.Fatal(err)
 	}
@@ -280,7 +280,6 @@ func TestFirewallRemoveTenants(t *testing.T) {
 		t.Fatal("shared rules removed while a tenant remains")
 	}
 
-	// Last tenant out: nothing caas-owned remains; user objects untouched.
 	if err := u.DeleteNetwork(ctx, b); err != nil {
 		t.Fatal(err)
 	}

@@ -26,6 +26,8 @@ Gateway, with backends kept pointed at the Services' live LoadBalancer IPs (`int
 - `internal/network/` — vendor-agnostic VLAN/firewall provider (UniFi + noop)
 - `internal/proxmox/` — discovers per-node worker templates by tag (`caas-k8s-v<version>`)
 - `internal/web/` — embedded launch/list/delete UI
+- `pkg/proxmox/`, `pkg/unifi/` — API clients in capi-pve's style; all Proxmox/UniFi calls go
+  through them (see `pkg/CLAUDE.md`)
 - `cmd/` — entrypoint + wiring
 - `config/deploy/caas.yaml` — self-contained in-cluster deployment
 

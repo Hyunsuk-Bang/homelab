@@ -16,21 +16,23 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/hbang/caas/pkg/unifi"
 )
 
 const testSiteID = "88f7af54-98f8-306a-a1c7-c9349722b1f6"
 
 type fakeUnifi struct {
 	mu     sync.Mutex
-	nets   map[string]*UnifiNetwork
-	groups map[string]*fwGroup
-	rules  map[string]*fwRule
+	nets   map[string]*unifi.Network
+	groups map[string]*unifi.FirewallGroup
+	rules  map[string]*unifi.FirewallRule
 	nextID int
 	calls  []string
 }
 
-func newFake(nets ...UnifiNetwork) *fakeUnifi {
-	f := &fakeUnifi{nets: map[string]*UnifiNetwork{}, groups: map[string]*fwGroup{}, rules: map[string]*fwRule{}}
+func newFake(nets ...unifi.Network) *fakeUnifi {
+	f := &fakeUnifi{nets: map[string]*unifi.Network{}, groups: map[string]*unifi.FirewallGroup{}, rules: map[string]*unifi.FirewallRule{}}
 	for i := range nets {
 		n := nets[i]
 		f.nets[n.ID] = &n
@@ -57,12 +59,12 @@ func (f *fakeUnifi) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	switch {
 	case r.Method == http.MethodGet && path == "/sites":
-		writePage(w, []unifiSite{{ID: testSiteID, InternalReference: "default", Name: "Default"}})
+		writePage(w, []unifi.Site{{ID: testSiteID, InternalReference: "default", Name: "Default"}})
 	case r.Method == http.MethodGet && path == netsPath:
-		var list []UnifiNetwork
+		var list []unifi.Network
 		for _, n := range f.nets {
 			o := *n
-			o.IPv4Config = nil
+			o.IPv4Configuration = nil
 			list = append(list, o)
 		}
 		writePage(w, list)
@@ -77,7 +79,7 @@ func (f *fakeUnifi) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		var req UnifiCreateRequest
+		var req unifi.Network
 		_ = json.Unmarshal(body, &req)
 		f.nextID++
 		n := fromReq(fmt.Sprintf("net-%d", f.nextID), req)
@@ -94,7 +96,7 @@ func (f *fakeUnifi) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case http.MethodGet:
 			_ = json.NewEncoder(w).Encode(n)
 		case http.MethodPut:
-			var req UnifiCreateRequest
+			var req unifi.Network
 			_ = json.NewDecoder(r.Body).Decode(&req)
 			upd := fromReq(id, req)
 			f.nets[id] = &upd
@@ -108,19 +110,14 @@ func (f *fakeUnifi) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func fromReq(id string, req UnifiCreateRequest) UnifiNetwork {
-	n := UnifiNetwork{
-		ID: id, Name: req.Name, Management: req.Management, Enabled: req.Enabled, VLANID: req.VLANID,
-		InternetAccessEnabled: req.InternetAccessEnabled, IsolationEnabled: req.IsolationEnabled,
-		CellularBackupEnabled: req.CellularBackupEnabled, MDNSForwardingEnabled: req.MDNSForwardingEnabled,
-		IPv4Config: req.IPv4Config,
-	}
-	n.Metadata.Origin = originUserDefined
+func fromReq(id string, n unifi.Network) unifi.Network {
+	n.ID = id
+	n.Metadata = &unifi.Metadata{Origin: unifi.OriginUserDefined}
 	return n
 }
 
 func writePage[T any](w http.ResponseWriter, data []T) {
-	_ = json.NewEncoder(w).Encode(page[T]{Offset: 0, Limit: pageLimit, Count: len(data), TotalCount: len(data), Data: data})
+	_ = json.NewEncoder(w).Encode(unifi.Page[T]{Offset: 0, Limit: unifi.PageLimit, Count: len(data), TotalCount: len(data), Data: data})
 }
 
 func testSpec() Spec {
@@ -132,7 +129,7 @@ func testSpec() Spec {
 	}
 }
 
-func client(t *testing.T, f *fakeUnifi, site string) *UnifiClient {
+func client(t *testing.T, f *fakeUnifi, site string) *Unifi {
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
 	return NewUnifi(UnifiConfig{URL: srv.URL, APIKey: "k", Site: site})
@@ -151,8 +148,8 @@ func TestEnsureNetworkCreateThenIdempotent(t *testing.T) {
 		t.Fatalf("networkId = %q", st.ResourceRefs["networkId"])
 	}
 	n := f.nets["net-1"]
-	if n.Name != "caas-hbang-vlan-30" || n.VLANID != 30 || n.Management != "GATEWAY" ||
-		n.IPv4Config.HostIPAddress != "10.30.0.1" || n.IPv4Config.PrefixLength != 24 || !n.InternetAccessEnabled {
+	if n.Name != "caas-hbang-vlan-30" || n.VlanID != 30 || n.Management != "GATEWAY" ||
+		n.IPv4Configuration.HostIPAddress != "10.30.0.1" || n.IPv4Configuration.PrefixLength != 24 || !n.InternetAccessEnabled {
 		t.Fatalf("unexpected network: %+v", n)
 	}
 
@@ -168,9 +165,9 @@ func TestEnsureNetworkCreateThenIdempotent(t *testing.T) {
 }
 
 func TestEnsureNetworkAdoptsLegacyAndUpdates(t *testing.T) {
-	legacy := UnifiNetwork{ID: "old", Name: "caas-vlan-30", Management: "GATEWAY", Enabled: true, VLANID: 30,
-		IPv4Config: &UnifiIpv4Config{HostIPAddress: "10.30.0.1", PrefixLength: 24}}
-	legacy.Metadata.Origin = originUserDefined
+	legacy := unifi.Network{ID: "old", Name: "caas-vlan-30", Management: "GATEWAY", Enabled: true, VlanID: 30,
+		IPv4Configuration: &unifi.IPv4Configuration{HostIPAddress: "10.30.0.1", PrefixLength: 24}}
+	legacy.Metadata = &unifi.Metadata{Origin: unifi.OriginUserDefined}
 	f := newFake(legacy)
 	u := client(t, f, testSiteID)
 
@@ -186,8 +183,8 @@ func TestEnsureNetworkAdoptsLegacyAndUpdates(t *testing.T) {
 }
 
 func TestEnsureNetworkRefusesUnmanaged(t *testing.T) {
-	other := UnifiNetwork{ID: "x", Name: "IoT", Management: "GATEWAY", VLANID: 30}
-	other.Metadata.Origin = originUserDefined
+	other := unifi.Network{ID: "x", Name: "IoT", Management: "GATEWAY", VlanID: 30}
+	other.Metadata = &unifi.Metadata{Origin: unifi.OriginUserDefined}
 	u := client(t, newFake(other), testSiteID)
 	if _, err := u.EnsureNetwork(context.Background(), testSpec()); err == nil || !strings.Contains(err.Error(), "unmanaged") {
 		t.Fatalf("expected unmanaged error, got %v", err)
@@ -195,10 +192,10 @@ func TestEnsureNetworkRefusesUnmanaged(t *testing.T) {
 }
 
 func TestDeleteNetwork(t *testing.T) {
-	mine := UnifiNetwork{ID: "a", Name: "caas-hbang-vlan-30", VLANID: 30}
-	mine.Metadata.Origin = originUserDefined
-	theirs := UnifiNetwork{ID: "b", Name: "IoT", VLANID: 31}
-	theirs.Metadata.Origin = originUserDefined
+	mine := unifi.Network{ID: "a", Name: "caas-hbang-vlan-30", VlanID: 30}
+	mine.Metadata = &unifi.Metadata{Origin: unifi.OriginUserDefined}
+	theirs := unifi.Network{ID: "b", Name: "IoT", VlanID: 31}
+	theirs.Metadata = &unifi.Metadata{Origin: unifi.OriginUserDefined}
 	f := newFake(mine, theirs)
 	u := client(t, f, testSiteID)
 	ctx := context.Background()

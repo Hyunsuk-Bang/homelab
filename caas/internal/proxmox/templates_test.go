@@ -3,30 +3,40 @@ package proxmox
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"testing"
+
+	pve "github.com/hbang/caas/pkg/proxmox"
 )
 
-func fixture() []resource {
-	return []resource{
-		{Type: "node", Node: "lab01", Status: "online"},
-		{Type: "node", Node: "lab02", Status: "online"},
-		{Type: "node", Node: "lab03", Status: "offline"},
-		{Type: "qemu", Node: "lab01", VMID: 113, Template: 1, Tags: "caas-k8s-v1.34.3"},
-		{Type: "qemu", Node: "lab01", VMID: 106, Template: 1, Tags: "caas-k8s-v1.34.3"}, // older copy
-		{Type: "qemu", Node: "lab02", VMID: 110, Template: 1, Tags: "caas-k8s-v1.34.3;other"},
-		{Type: "qemu", Node: "lab02", VMID: 120, Template: 1, Tags: "caas-k8s-v1.35.0"},
-		{Type: "qemu", Node: "lab03", VMID: 112, Template: 1, Tags: "caas-k8s-v1.34.3"},         // node offline
-		{Type: "qemu", Node: "lab01", VMID: 9106, Template: 1, Tags: "caas-golden-k8s-v1.34.3"}, // golden
-		{Type: "qemu", Node: "lab01", VMID: 109, Template: 0, Tags: "caas-k8s-v1.34.3"},         // not a template
-		{Type: "qemu", Node: "lab01", VMID: 130, Template: 1, Tags: "caas-k8s-latest"},          // not a version
+const fixtureJSON = `[
+	{"type":"node","node":"lab01","status":"online"},
+	{"type":"node","node":"lab02","status":"online"},
+	{"type":"node","node":"lab03","status":"offline"},
+	{"type":"qemu","node":"lab01","vmid":113,"template":1,"tags":"caas-k8s-v1.34.3"},
+	{"type":"qemu","node":"lab01","vmid":106,"template":1,"tags":"caas-k8s-v1.34.3"},
+	{"type":"qemu","node":"lab02","vmid":110,"template":1,"tags":"caas-k8s-v1.34.3;other"},
+	{"type":"qemu","node":"lab02","vmid":120,"template":1,"tags":"caas-k8s-v1.35.0"},
+	{"type":"qemu","node":"lab03","vmid":112,"template":1,"tags":"caas-k8s-v1.34.3"},
+	{"type":"qemu","node":"lab01","vmid":9106,"template":1,"tags":"caas-golden-k8s-v1.34.3"},
+	{"type":"qemu","node":"lab01","vmid":109,"template":0,"tags":"caas-k8s-v1.34.3"},
+	{"type":"qemu","node":"lab01","vmid":130,"template":1,"tags":"caas-k8s-latest"}
+]`
+
+func fixture(t *testing.T) pve.ClusterResources {
+	t.Helper()
+	var crs pve.ClusterResources
+	if err := json.Unmarshal([]byte(fixtureJSON), &crs); err != nil {
+		t.Fatal(err)
 	}
+	return crs
 }
 
 func TestParse(t *testing.T) {
-	got := parse(fixture())
+	got := parse(fixture(t))
 	want := []Template{
 		{Node: "lab01", VMID: 113, Version: "v1.34.3"},
 		{Node: "lab02", VMID: 110, Version: "v1.34.3"},
@@ -51,7 +61,7 @@ func TestClientTemplatesCachesAndAuths(t *testing.T) {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"data": fixture()})
+		_, _ = io.WriteString(w, `{"data":`+fixtureJSON+`}`)
 	}))
 	defer srv.Close()
 

@@ -2,7 +2,7 @@
 
 Read-only discovery of worker image templates on the Proxmox cluster (`templates.go`).
 
-`Client.Templates` reads `GET /api2/json/cluster/resources` with the operator's existing
+`Client.Templates` reads `GET /api2/json/cluster/resources` (via `pkg/proxmox`) with the operator's existing
 `PROXMOX_*` API token and returns one `Template{Node, VMID, Version}` per (node, version):
 qemu templates tagged **`caas-k8s-v<version>`** on **online** nodes, highest VMID winning.
 Cached 30s. `Versions` (newest first) and `ForVersion` are pure helpers.
