@@ -1,10 +1,12 @@
-# The monitoring tenant: central Prometheus (remote-write receiver), Grafana and Alertmanager.
+# The observability tenant: central Prometheus (remote-write receiver), Grafana and Alertmanager.
 # Other clusters run Prometheus in agent mode and push here. Built by caas; declared here and
 # applied by Argo CD (argocd/apps/tenants.yaml, never pruned).
 apiVersion: caas.hbang.io/v1alpha1
 kind: TenantCluster
 metadata:
-  name: monitoring
+  # Not "monitoring": caas names the cluster's management namespace after it, and the
+  # management cluster already has a monitoring namespace.
+  name: observability
   namespace: default
 spec:
   kubernetesVersion: v1.37.3
