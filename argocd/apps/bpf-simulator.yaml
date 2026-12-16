@@ -24,3 +24,14 @@ spec:
     automated:
       prune: true
       selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      # The HTTPRoute CRD is installed by the caas edge controller once hbang exists; until then
+      # skip its dry run and keep retrying instead of failing the sync for good.
+      - SkipDryRunOnMissingResource=true
+    retry:
+      limit: 20
+      backoff:
+        duration: 30s
+        factor: 2
+        maxDuration: 5m
