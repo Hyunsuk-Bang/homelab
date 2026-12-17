@@ -17,6 +17,9 @@ spec:
     path: k8s/helm-chart
     helm:
       releaseName: bpf-simulator
+      valuesObject:
+        image:
+          tag: 0.1.8
   destination:
     name: hbang
     namespace: bpf-simulator
