@@ -1,0 +1,18 @@
+# Core Cluster API. Same name and namespace as clusterctl's inventory entry, so the operator
+# adopts the running controller instead of installing a second one.
+#
+# Changing spec.version upgrades the provider. There is no downgrade: the operator refuses one,
+# so reverting a version bump in Git does not roll back. Read the release notes first.
+# Once providers are managed here, never run `clusterctl upgrade` (its inventory goes stale).
+apiVersion: operator.cluster.x-k8s.io/v1alpha2
+kind: CoreProvider
+metadata:
+  name: cluster-api
+  namespace: capi-system
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  version: v1.13.1
+  configSecret:
+    name: capi-variables
+    namespace: capi-operator-system

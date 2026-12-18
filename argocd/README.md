@@ -14,10 +14,12 @@ that syncs them (itself included).
 | `cilium` | `cilium` 1.20.5 + `ansible/kubespray/cilium-values.yaml` | automated, **never prunes** (CNI) |
 | `bpf-simulator` | github.com/Hyunsuk-Bang/bpf_simulator `k8s/helm-chart` → cluster **hbang** | automated, prune |
 | `cluster-api-operator` | `cluster-api-operator` 0.30.1, operator only (no providers yet) | automated, **never prunes** |
+| `capi-providers` | `capi-providers/` (provider resources for the operator): core so far | automated, **never prunes** |
 
 Left out on purpose (installed by other tools): kube-vip (kubespray static pods), the Cluster
-API providers and cert-manager (`clusterctl`), Kamaji (Helm, for now). The Cluster API Operator
-is installed, but no provider has been adopted by it yet.
+API providers other than core and cert-manager (`clusterctl`), Kamaji (Helm, for now). Core
+Cluster API is managed by the Cluster API Operator from `capi-providers/`; the other providers
+move there one at a time. Don't run `clusterctl upgrade` against this cluster any more.
 
 ## UI
 

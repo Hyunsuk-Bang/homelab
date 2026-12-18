@@ -1,0 +1,21 @@
+# Variables the Cluster API Operator renders the provider manifests with, in place of
+# clusterctl's (~/.cluster-api/clusterctl.yaml). They must match what `clusterctl init` was run
+# with, or the operator rolls the providers with different flags.
+#
+# This Secret is in Git because nothing in it is secret. Never add credentials here (the repo
+# is public): CAPMOX's global Proxmox credentials are deliberately empty, since caas gives each
+# cluster its own.
+#
+# Synced before the providers (wave -1): a provider reconciled without it would be re-rendered
+# with the templates' defaults (ClusterTopology=false for core).
+apiVersion: v1
+kind: Secret
+metadata:
+  name: capi-variables
+  namespace: capi-operator-system
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+type: Opaque
+stringData:
+  # Core: the live controller runs --feature-gates=...ClusterTopology=true...
+  CLUSTER_TOPOLOGY: "true"

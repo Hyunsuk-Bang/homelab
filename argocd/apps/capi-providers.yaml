@@ -1,0 +1,26 @@
+# Cluster API providers, managed by the Cluster API Operator (apps/cluster-api-operator.yaml)
+# from the provider resources in capi-providers/. Adopted from the `clusterctl init` install
+# one provider at a time; the ones not listed there are still clusterctl's.
+#
+# Never prunes, and the provider resources are never deleted with the app: deleting a
+# provider resource is how you ask the operator to uninstall that provider.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: capi-providers
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/Hyunsuk-Bang/homelab.git
+    targetRevision: master
+    path: capi-providers
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: capi-system
+  syncPolicy:
+    automated:
+      prune: false
+      selfHeal: true
+    syncOptions:
+      - ServerSideApply=true
