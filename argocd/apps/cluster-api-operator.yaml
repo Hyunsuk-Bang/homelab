@@ -1,0 +1,48 @@
+# Cluster API Operator: installs and upgrades the Cluster API providers from CoreProvider,
+# BootstrapProvider, ... resources, so provider versions can live in Git.
+#
+# This app installs only the operator (Deployment, webhooks, its CRDs). It creates no provider
+# resources, so the providers keep running exactly as `clusterctl init` installed them
+# (caas/config/bootstrap/install.sh). Adopting them is a separate, later step.
+#
+# - Needs cert-manager, which is already installed (by clusterctl); the chart doesn't bundle it.
+# - Never prunes: removing the operator's CRDs would delete any provider resources with them.
+# - cert-manager's cainjector fills in the CA bundles of the webhooks and the CRDs' conversion
+#   webhooks; Argo CD ignores them so it doesn't fight the injector.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: cluster-api-operator
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://kubernetes-sigs.github.io/cluster-api-operator
+    chart: cluster-api-operator
+    targetRevision: 0.30.1
+    helm:
+      releaseName: capi-operator
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: capi-operator-system
+  ignoreDifferences:
+    - group: admissionregistration.k8s.io
+      kind: MutatingWebhookConfiguration
+      jqPathExpressions:
+        - '.webhooks[].clientConfig.caBundle'
+    - group: admissionregistration.k8s.io
+      kind: ValidatingWebhookConfiguration
+      jqPathExpressions:
+        - '.webhooks[].clientConfig.caBundle'
+    - group: apiextensions.k8s.io
+      kind: CustomResourceDefinition
+      jqPathExpressions:
+        - '.spec.conversion.webhook.clientConfig.caBundle'
+  syncPolicy:
+    automated:
+      prune: false
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - RespectIgnoreDifferences=true
+      - ServerSideApply=true

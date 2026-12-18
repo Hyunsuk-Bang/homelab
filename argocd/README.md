@@ -13,9 +13,11 @@ that syncs them (itself included).
 | `gateway-api-crds` | `gateway-api/v1.6.3/` | automated, **never prunes** |
 | `cilium` | `cilium` 1.20.5 + `ansible/kubespray/cilium-values.yaml` | automated, **never prunes** (CNI) |
 | `bpf-simulator` | github.com/Hyunsuk-Bang/bpf_simulator `k8s/helm-chart` → cluster **hbang** | automated, prune |
+| `cluster-api-operator` | `cluster-api-operator` 0.30.1, operator only (no providers yet) | automated, **never prunes** |
 
 Left out on purpose (installed by other tools): kube-vip (kubespray static pods), the Cluster
-API providers and cert-manager (`clusterctl`), Kamaji (Helm, for now).
+API providers and cert-manager (`clusterctl`), Kamaji (Helm, for now). The Cluster API Operator
+is installed, but no provider has been adopted by it yet.
 
 ## UI
 
