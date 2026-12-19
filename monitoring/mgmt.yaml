@@ -1,0 +1,99 @@
+# kube-prometheus-stack on the management cluster: the central Prometheus (scrapes this cluster
+# and the UPS, and receives remote-write from the tenants' agents), Grafana and Alertmanager.
+# Rules and alerts run here, over every cluster's data (they aggregate by the cluster label).
+# Deployed by Argo CD (argocd/apps/mgmt-monitoring-agent.yaml: the app and release keep their
+# agent-era names, because recreating them would delete the Prometheus Operator CRDs).
+# Agents: agent-hbang.yaml.
+#
+# Not in Git: the Grafana admin Secret monitoring/grafana-admin (keys admin-user, admin-password;
+# random password). Read it with the management kubeconfig:
+#   kubectl -n monitoring get secret grafana-admin -o jsonpath='{.data.admin-password}' | base64 -d; echo
+#
+# Moving from the observability tenant (central.yaml): until that stack is retired, this
+# Prometheus also remote-writes everything it has to it, so both stay complete side by side.
+
+# No kube-proxy here (Cilium replaces it); etcd runs on the hosts and needs client certificates
+# to scrape, not wired up yet. The scheduler and controller-manager listen on all addresses.
+kubeProxy:
+  enabled: false
+kubeEtcd:
+  enabled: false
+grafana:
+  admin:
+    existingSecret: grafana-admin
+  persistence:
+    enabled: true
+    storageClassName: local-path
+    size: 5Gi
+  sidecar:
+    dashboards:
+      # Dashboards get a "cluster" variable: mgmt, hbang.
+      multicluster:
+        global:
+          enabled: true
+  # LAN only: http://grafana.hbanglab.com (a UniFi record kept by ExternalDNS), or the IP.
+  service:
+    type: LoadBalancer
+    annotations:
+      lbipam.cilium.io/ips: "172.17.255.21"
+      external-dns.kubernetes.io/hostname: grafana.hbanglab.com
+prometheus:
+  service:
+    type: LoadBalancer
+    annotations:
+      # Agents remote-write to http://172.17.255.20:9090/api/v1/write. Tenants reach it through
+      # their network's allowInternal (172.17.255.20/32 tcp 9090; see agent-hbang.yaml).
+      lbipam.cilium.io/ips: "172.17.255.20"
+      external-dns.kubernetes.io/hostname: prometheus.hbanglab.com
+  prometheusSpec:
+    enableRemoteWriteReceiver: true
+    # This cluster's own targets get cluster="mgmt" like the agents' data gets theirs.
+    scrapeClasses:
+      - name: cluster-label
+        default: true
+        relabelings:
+          - targetLabel: cluster
+            replacement: mgmt
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    probeSelectorNilUsesHelmValues: false
+    scrapeConfigSelectorNilUsesHelmValues: false
+    retention: 30d
+    retentionSize: 50GB
+    # The management cluster runs every tenant's control plane: a hard memory limit makes a
+    # runaway Prometheus (a cardinality jump) restart on its own instead of squeezing them.
+    # About 1 GB at ~250k series.
+    resources:
+      requests:
+        cpu: 500m
+        memory: 2Gi
+      limits:
+        memory: 6Gi
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: local-path
+          accessModes: [ReadWriteOnce]
+          resources:
+            requests:
+              storage: 60Gi
+    # Temporary, while the observability tenant's stack is compared side by side: forward the raw
+    # samples, this cluster's and those the agents push here, cluster labels included. Not the
+    # results of rules (recording rules, named with a ":", and alerts): that stack evaluates its
+    # own. Remove with central.yaml.
+    remoteWrite:
+      - url: http://10.100.2.201:9090/api/v1/write
+        writeRelabelConfigs:
+          - sourceLabels: [__name__]
+            regex: ".*:.*|ALERTS|ALERTS_FOR_STATE"
+            action: drop
+    additionalScrapeConfigs:
+      # CyberPower GX1500U via NUT on the Raspberry Pi (tenants can't reach the Pi, so the
+      # management cluster scrapes it).
+      - job_name: ups
+        metrics_path: /ups_metrics
+        static_configs:
+          - targets: ["192.168.10.15:9199"]
+            labels:
+              ups: gx1500

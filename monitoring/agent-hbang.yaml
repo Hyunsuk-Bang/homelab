@@ -1,5 +1,7 @@
 # kube-prometheus-stack in agent mode in the hbang tenant: scrapes this cluster and
-# remote-writes to the central Prometheus in the observability tenant (central.yaml).
+# remote-writes to the central Prometheus on the management cluster (mgmt.yaml). The tenant's
+# network allows it: TenantClusterNetwork hbang has allowInternal 172.17.255.20/32 tcp 9090,
+# added by hand (caas generates a network's allowances only when it creates the network).
 # Deployed by Argo CD (argocd/apps/hbang-monitoring-agent.yaml).
 
 alertmanager:
@@ -36,7 +38,7 @@ prometheus:
     externalLabels:
       cluster: hbang
     remoteWrite:
-      - url: http://10.100.2.201:9090/api/v1/write
+      - url: http://172.17.255.20:9090/api/v1/write
     serviceMonitorSelectorNilUsesHelmValues: false
     podMonitorSelectorNilUsesHelmValues: false
     probeSelectorNilUsesHelmValues: false

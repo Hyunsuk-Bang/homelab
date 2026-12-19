@@ -1,4 +1,6 @@
-# Prometheus agent on the management cluster, pushing to the central Prometheus (plus the UPS).
+# The central monitoring stack on the management cluster (monitoring/mgmt.yaml): Prometheus,
+# Grafana, Alertmanager. Named for the agent it replaced; renaming the app or release would
+# recreate it and delete the Prometheus Operator CRDs with every ServiceMonitor.
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -13,7 +15,7 @@ spec:
       helm:
         releaseName: agent
         valueFiles:
-          - $values/monitoring/agent-mgmt.yaml
+          - $values/monitoring/mgmt.yaml
     - repoURL: https://github.com/Hyunsuk-Bang/homelab.git
       targetRevision: master
       ref: values

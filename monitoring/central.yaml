@@ -1,6 +1,9 @@
+# BEING RETIRED: the central stack moved to the management cluster (mgmt.yaml), which forwards
+# every cluster's raw samples here until this is removed.
+#
 # kube-prometheus-stack in the observability tenant: the central Prometheus (receives
 # remote-write from every cluster's agent), Grafana and Alertmanager. Deployed by Argo CD
-# (argocd/apps/observability-monitoring.yaml). Agents: agent-mgmt.yaml, agent-hbang.yaml.
+# (argocd/apps/observability-monitoring.yaml). Agents: agent-hbang.yaml.
 #
 # Not in Git: the Grafana admin Secret monitoring/grafana-admin in the observability cluster
 # (keys admin-user, admin-password; random password). Read it with the observability kubeconfig:
