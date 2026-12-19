@@ -19,7 +19,7 @@ spec:
       releaseName: caas
       valuesObject:
         image:
-          tag: 0.2.16-dev
+          tag: 0.2.17-dev
         edge:
           gateway: edge/edge
         proxmox:
