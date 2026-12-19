@@ -112,7 +112,7 @@ func (r *TenantClusterReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		}
 
 		cl := &unstructured.Unstructured{}
-		cl.SetAPIVersion("cluster.x-k8s.io/v1beta1")
+		cl.SetAPIVersion("cluster.x-k8s.io/v1beta2")
 		cl.SetKind("Cluster")
 		switch err := r.Get(ctx, types.NamespacedName{Namespace: nsName, Name: tc.Name}, cl); {
 		case err == nil:

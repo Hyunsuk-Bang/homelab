@@ -34,6 +34,7 @@ type ProxmoxConfig struct {
 
 const (
 	gvCore      = "cluster.x-k8s.io/v1beta1"
+	gvCoreV1b2  = "cluster.x-k8s.io/v1beta2" // the Cluster only, so far; the rest still apply v1beta1
 	gvBootstrap = "bootstrap.cluster.x-k8s.io/v1beta1"
 	gvInfra     = "infrastructure.cluster.x-k8s.io/v1alpha1"
 	gvKamaji    = "controlplane.cluster.x-k8s.io/v1alpha1"
@@ -183,20 +184,25 @@ func InfraCluster(tc *caasv1alpha1.TenantCluster, net caasv1alpha1.TenantCluster
 
 // Cluster renders the top-level CAPI Cluster wiring Kamaji + Proxmox together.
 func Cluster(tc *caasv1alpha1.TenantCluster, net caasv1alpha1.TenantClusterNetworkSpec) *unstructured.Unstructured {
-	u := obj(gvCore, "Cluster", tc.Name, ClusterNamespace(tc), map[string]any{
+	// v1beta2, whose refs name only the API group: CAPI resolves the version from the provider's
+	// CRD. Applied as v1beta1, the Cluster's generation went up on every apply (every 30s) without
+	// any stored change: the API server compares old and new in the applied version, and the stored
+	// Cluster converts back to v1beta1 with the refs' namespace and CAPMOX's contract version
+	// (v1alpha2) filled in, which never matched what was sent.
+	u := obj(gvCoreV1b2, "Cluster", tc.Name, ClusterNamespace(tc), map[string]any{
 		"clusterNetwork": map[string]any{
 			"pods":     map[string]any{"cidrBlocks": []any{net.Pods}},
 			"services": map[string]any{"cidrBlocks": []any{net.Services}},
 		},
 		"controlPlaneRef": map[string]any{
-			"apiVersion": gvKamaji, // v1alpha1 — v1alpha2 is NOT served
-			"kind":       "KamajiControlPlane",
-			"name":       tc.Name,
+			"apiGroup": groupOf(gvKamaji),
+			"kind":     "KamajiControlPlane",
+			"name":     tc.Name,
 		},
 		"infrastructureRef": map[string]any{
-			"apiVersion": gvInfra,
-			"kind":       "ProxmoxCluster",
-			"name":       tc.Name,
+			"apiGroup": groupOf(gvInfra),
+			"kind":     "ProxmoxCluster",
+			"name":     tc.Name,
 		},
 	})
 	// Never copy ArgoCD's tracking label: ArgoCD would then prune the Cluster as part of the TenantCluster's app.
@@ -464,6 +470,12 @@ func toAnySlice(in []string) []any {
 		out[i] = s
 	}
 	return out
+}
+
+// groupOf returns the API group of a group/version string.
+func groupOf(gv string) string {
+	g, _, _ := strings.Cut(gv, "/")
+	return g
 }
 
 func obj(apiVersion, kind, name, namespace string, spec map[string]any) *unstructured.Unstructured {

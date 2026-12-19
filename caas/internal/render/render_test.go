@@ -78,6 +78,31 @@ func TestClusterLabels(t *testing.T) {
 	}
 }
 
+// The Cluster is applied as v1beta2 with group-only refs: any version in a ref made every apply
+// raise the generation (see Cluster).
+func TestClusterIsV1beta2WithGroupRefs(t *testing.T) {
+	tc := &caasv1alpha1.TenantCluster{}
+	tc.Name = "demo"
+	c := Cluster(tc, caasv1alpha1.TenantClusterNetworkSpec{Pods: "10.244.0.0/16", Services: "10.96.0.0/16"})
+	if c.GetAPIVersion() != "cluster.x-k8s.io/v1beta2" {
+		t.Fatalf("Cluster apiVersion = %q; want cluster.x-k8s.io/v1beta2", c.GetAPIVersion())
+	}
+	for ref, group := range map[string]string{
+		"controlPlaneRef":   "controlplane.cluster.x-k8s.io",
+		"infrastructureRef": "infrastructure.cluster.x-k8s.io",
+	} {
+		r, _, _ := unstructuredNested(c.Object, "spec", ref)
+		if r["apiGroup"] != group || r["name"] != "demo" {
+			t.Errorf("%s = %v; want apiGroup %s, name demo", ref, r, group)
+		}
+		for _, k := range []string{"apiVersion", "namespace"} {
+			if _, ok := r[k]; ok {
+				t.Errorf("%s has %q; v1beta2 refs carry only apiGroup, kind and name", ref, k)
+			}
+		}
+	}
+}
+
 func TestCNISelectsOnlyItsCluster(t *testing.T) {
 	tc := &caasv1alpha1.TenantCluster{}
 	tc.Name = "demo"
