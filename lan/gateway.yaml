@@ -1,0 +1,92 @@
+# The LAN Gateway: one HTTPS entry point for services on the management cluster.
+#
+#   browser -> https://<name>.hbanglab.com (UniFi DNS, kept by ExternalDNS from the HTTPRoutes)
+#   -> 172.17.255.30 (announced over BGP) -> this Gateway (TLS with *.hbanglab.com)
+#   -> HTTPRoute by hostname -> the service
+#
+# Adding a service: an HTTPRoute in an allowed namespace (allowedRoutes below), with its
+# hostname under hbanglab.com and parentRef lan/lan, sectionName https. ExternalDNS publishes
+# the name. Routes so far: monitoring/extras/lan-routes.yaml (Grafana, Prometheus,
+# Alertmanager).
+#
+# LAN only: nothing forwards to it from the internet (that's the edge Gateway, ../edge).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: lan
+---
+# Its own copy of the wildcard (Argo CD still serves the one in argocd/ itself).
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: wildcard-hbanglab
+  namespace: lan
+spec:
+  secretName: wildcard-hbanglab-tls
+  dnsNames:
+    - "*.hbanglab.com"
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  issuerRef:
+    group: cert-manager.io
+    kind: ClusterIssuer
+    name: letsencrypt
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: lan
+  namespace: lan
+spec:
+  gatewayClassName: cilium
+  addresses:
+    - type: IPAddress
+      value: 172.17.255.30
+  listeners:
+    - name: https
+      protocol: HTTPS
+      port: 443
+      hostname: "*.hbanglab.com"
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - kind: Secret
+            name: wildcard-hbanglab-tls
+      allowedRoutes:
+        namespaces:
+          from: Selector
+          selector:
+            matchExpressions:
+              - key: kubernetes.io/metadata.name
+                operator: In
+                values: [lan, monitoring]
+    # Only redirects to HTTPS (http-redirect below).
+    - name: http
+      protocol: HTTP
+      port: 80
+      hostname: "*.hbanglab.com"
+      allowedRoutes:
+        namespaces:
+          from: Same
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: http-redirect
+  namespace: lan
+  annotations:
+    # Not for ExternalDNS: with no hostnames of its own this route would ask for a
+    # *.hbanglab.com record, which UniFi can't hold. The service routes publish the names.
+    external-dns.kubernetes.io/controller: none
+spec:
+  parentRefs:
+    - name: lan
+      sectionName: http
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect:
+            scheme: https
+            statusCode: 301

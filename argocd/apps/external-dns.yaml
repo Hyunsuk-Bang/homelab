@@ -4,9 +4,10 @@
 # - Provider: the UniFi webhook (github.com/home-operations/external-dns-unifi-webhook), a
 #   sidecar that ExternalDNS calls on localhost and that writes UniFi's static DNS records.
 #   It needs UniFi Network >= 9.0 (the gateway runs 10.6).
-# - A Service gets a record only when it carries
+# - Records come from Services that carry
 #     external-dns.kubernetes.io/hostname: <name>.hbanglab.com
-#   and only names under hbanglab.com are ever touched.
+#   and from the hostnames of HTTPRoutes on the LAN Gateway (lan/), at the Gateway's address.
+#   Only names under hbanglab.com are ever touched.
 #   (ExternalDNS 0.24 dropped the old external-dns.alpha.kubernetes.io/ prefix; it's ignored.)
 # - Ownership: a TXT record next to each record (prefix k8s.mgmt.) marks it as this instance's.
 #   Records made by hand in UniFi have none, so they're never changed or deleted.
@@ -51,6 +52,8 @@ spec:
                 port: http-webhook
         sources:
           - service
+          # HTTPRoutes on the LAN Gateway (lan/): their hostnames, at the Gateway's address.
+          - gateway-httproute
         policy: sync
         registry: txt
         txtOwnerId: mgmt

@@ -3,10 +3,12 @@
 #   Edit homelab-dashboard.py and regenerate the JSON rather than editing the JSON by hand:
 #     python3 homelab-dashboard.py homelab-dashboard.json
 # - A ServiceMonitor for cert-manager (installed by clusterctl, so its chart can't add one).
+# - HTTPRoutes putting Grafana, Prometheus and Alertmanager on the LAN Gateway (lan/).
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - cert-manager-servicemonitor.yaml
+  - lan-routes.yaml
 generatorOptions:
   disableNameSuffixHash: true
 configMapGenerator:

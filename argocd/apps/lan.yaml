@@ -1,0 +1,19 @@
+# The LAN Gateway (lan/): HTTPS for *.hbanglab.com on 172.17.255.30.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: lan
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/Hyunsuk-Bang/homelab.git
+    targetRevision: master
+    path: lan
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: lan
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true

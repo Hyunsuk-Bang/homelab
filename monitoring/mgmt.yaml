@@ -183,21 +183,24 @@ grafana:
       multicluster:
         global:
           enabled: true
-  # LAN only: http://grafana.hbanglab.com (a UniFi record kept by ExternalDNS), or the IP.
-  service:
-    type: LoadBalancer
-    annotations:
-      lbipam.cilium.io/ips: "172.17.255.21"
-      external-dns.kubernetes.io/hostname: grafana.hbanglab.com
+  # LAN only: https://grafana.hbanglab.com, through the LAN Gateway (monitoring/extras/lan-routes.yaml).
+  grafana.ini:
+    server:
+      root_url: https://grafana.hbanglab.com
+alertmanager:
+  alertmanagerSpec:
+    # https://alertmanager.hbanglab.com, through the LAN Gateway.
+    externalUrl: https://alertmanager.hbanglab.com
 prometheus:
   service:
     type: LoadBalancer
     annotations:
       # Agents remote-write to http://172.17.255.20:9090/api/v1/write. Tenants reach it through
-      # their network's allowInternal (172.17.255.20/32 tcp 9090; see agent-hbang.yaml).
+      # their network's allowInternal (172.17.255.20/32 tcp 9090; see agent-hbang.yaml). The UI
+      # is https://prometheus.hbanglab.com, through the LAN Gateway.
       lbipam.cilium.io/ips: "172.17.255.20"
-      external-dns.kubernetes.io/hostname: prometheus.hbanglab.com
   prometheusSpec:
+    externalUrl: https://prometheus.hbanglab.com
     enableRemoteWriteReceiver: true
     # This cluster's own targets get cluster="mgmt" like the agents' data gets theirs.
     scrapeClasses:
