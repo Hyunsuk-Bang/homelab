@@ -1,0 +1,23 @@
+# *.hbanglab.com, for Argo CD's UI (argocd.hbanglab.com). Argo CD serves the Secret
+# argocd-server-tls when it exists and reloads it on renewal, so it's issued under that name.
+#
+# A wildcard keeps the individual LAN names out of the public Certificate Transparency logs.
+# It covers one level only (argocd.hbanglab.com, not a.b.hbanglab.com), and not hbanglab.com.
+# The tenant API servers keep their own certificates from each cluster's CA (Kamaji).
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: wildcard-hbanglab
+  namespace: argocd
+spec:
+  secretName: argocd-server-tls
+  dnsNames:
+    - "*.hbanglab.com"
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  issuerRef:
+    group: cert-manager.io
+    kind: ClusterIssuer
+    name: letsencrypt-staging

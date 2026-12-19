@@ -9,8 +9,10 @@
 # carry pod labels and must never be pruned, plus Endpoints/EndpointSlices and Leases.
 
 global:
-  # The UI is LAN-only, on the LoadBalancer IP below (announced to the UniFi over BGP).
-  domain: 172.17.255.11
+  # The UI is LAN-only: https://argocd.hbanglab.com (a UniFi DNS record kept by ExternalDNS) on the
+  # LoadBalancer IP below, announced to the UniFi over BGP. Certificate: *.hbanglab.com from
+  # cert-manager (cert-manager/wildcard-hbanglab.yaml), in the Secret argocd-server-tls.
+  domain: argocd.hbanglab.com
 
 configs:
   params:

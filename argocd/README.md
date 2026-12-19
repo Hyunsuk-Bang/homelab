@@ -16,6 +16,7 @@ that syncs them (itself included).
 | `cluster-api-operator` | `cluster-api-operator` 0.30.1, operator only (no providers yet) | automated, **never prunes** |
 | `capi-providers` | `capi-providers/` (provider resources for the operator): core so far | automated, **never prunes** |
 | `external-dns` | `external-dns` 1.24.0 + UniFi webhook 0.11.0: LAN records for `*.hbanglab.com` in the UniFi gateway | automated, prune (records: sync, deletes its own stale records) |
+| `cert-manager-issuers` | `cert-manager/`: Let's Encrypt ClusterIssuers (DNS-01, Cloudflare) and the `*.hbanglab.com` certificate | automated, prune |
 
 Left out on purpose (installed by other tools): kube-vip (kubespray static pods), the Cluster
 API providers other than core and cert-manager (`clusterctl`), Kamaji (Helm, for now). Core
@@ -24,7 +25,8 @@ move there one at a time. Don't run `clusterctl upgrade` against this cluster an
 
 ## UI
 
-LAN only: https://172.17.255.11 (LoadBalancer IP announced over BGP; self-signed certificate).
+LAN only: https://argocd.hbanglab.com (LoadBalancer IP 172.17.255.11, announced over BGP;
+certificate `*.hbanglab.com` from Let's Encrypt).
 User `admin`. Read the initial password yourself, and change it after the first login:
 
 ```
@@ -53,5 +55,6 @@ Registered: `hbang` (https://172.17.0.2:6443).
 
 Nothing secret is in Git (this repo is public). Created by hand and referenced by name:
 `caas-system/proxmox-credentials`, `caas-system/unifi-credentials`, `edge/cloudflared-token`, `external-dns/unifi-dns-secret`
-(key `UNIFI_API_KEY`: a copy of the `apiKey` in `caas-system/unifi-credentials`; rotate both together).
+(key `UNIFI_API_KEY`: a copy of the `apiKey` in `caas-system/unifi-credentials`; rotate both together),
+`cert-manager/cloudflare-api-token` (key `api-token`: Zone:DNS:Edit + Zone:Zone:Read on `hbanglab.com` only).
 Argo CD doesn't track them, so it never prunes them.

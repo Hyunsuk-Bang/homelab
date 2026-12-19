@@ -1,0 +1,43 @@
+# Let's Encrypt issuers that prove control of hbanglab.com with DNS-01 challenges in Cloudflare
+# (a TXT record under _acme-challenge), so they can issue *.hbanglab.com even though every name
+# resolves only on the LAN.
+#
+# - Needs the Secret cert-manager/cloudflare-api-token (key api-token), created by hand: a
+#   Cloudflare API token with Zone:DNS:Edit and Zone:Zone:Read on hbanglab.com only. Never in Git.
+# - No ACME email on purpose (this repo is public; Let's Encrypt no longer sends expiry mail).
+# - letsencrypt-staging issues untrusted certificates with generous rate limits: use it to test.
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: letsencrypt-staging
+spec:
+  acme:
+    server: https://acme-staging-v02.api.letsencrypt.org/directory
+    privateKeySecretRef:
+      name: letsencrypt-staging-account
+    solvers:
+      - selector:
+          dnsZones: [hbanglab.com]
+        dns01:
+          cloudflare:
+            apiTokenSecretRef:
+              name: cloudflare-api-token
+              key: api-token
+---
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: letsencrypt
+spec:
+  acme:
+    server: https://acme-v02.api.letsencrypt.org/directory
+    privateKeySecretRef:
+      name: letsencrypt-account
+    solvers:
+      - selector:
+          dnsZones: [hbanglab.com]
+        dns01:
+          cloudflare:
+            apiTokenSecretRef:
+              name: cloudflare-api-token
+              key: api-token

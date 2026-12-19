@@ -1,0 +1,20 @@
+# Let's Encrypt ClusterIssuers (DNS-01 in Cloudflare) and the *.hbanglab.com certificate, from
+# cert-manager/. cert-manager itself was installed by clusterctl and isn't managed here.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: cert-manager-issuers
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/Hyunsuk-Bang/homelab.git
+    targetRevision: master
+    path: cert-manager
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: cert-manager
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
