@@ -432,7 +432,8 @@ func Workers(tc *caasv1alpha1.TenantCluster, net caasv1alpha1.TenantClusterNetwo
 
 func kubeadmConfigTemplate(tc *caasv1alpha1.TenantCluster) *unstructured.Unstructured {
 	keys := toAnySlice(tc.Spec.SSHAuthorizedKeys)
-	users := []any{}
+	// v1beta2 rejects an empty users list (minItems 1), so leave it out when there are no keys.
+	var users []any
 	if len(keys) > 0 {
 		users = append(users, map[string]any{"name": "root", "sshAuthorizedKeys": keys})
 	}
@@ -445,7 +446,10 @@ func kubeadmConfigTemplate(tc *caasv1alpha1.TenantCluster) *unstructured.Unstruc
 			},
 		},
 	}
-	spec := map[string]any{"joinConfiguration": join, "users": users}
+	spec := map[string]any{"joinConfiguration": join}
+	if users != nil {
+		spec["users"] = users
+	}
 	// The kubelet requests a serving certificate (with its IPs) from the cluster CA instead of
 	// self-signing one; kubelet-csr-approver approves it (MetricsAddons). Only takes effect on
 	// nodes created after this is set.

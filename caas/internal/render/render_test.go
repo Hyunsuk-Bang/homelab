@@ -344,6 +344,20 @@ func TestMetricsAddons(t *testing.T) {
 	}
 }
 
+// v1beta2 rejects an empty users list: without SSH keys the field must be absent.
+func TestKubeadmConfigTemplateUsers(t *testing.T) {
+	tc := &caasv1alpha1.TenantCluster{}
+	tc.Name = "demo"
+	if _, ok, _ := unstructured.NestedFieldNoCopy(kubeadmConfigTemplate(tc).Object, "spec", "template", "spec", "users"); ok {
+		t.Error("users set without SSH keys; v1beta2 rejects an empty list")
+	}
+	tc.Spec.SSHAuthorizedKeys = []string{"ssh-ed25519 AAAA test"}
+	users, _, _ := unstructured.NestedSlice(kubeadmConfigTemplate(tc).Object, "spec", "template", "spec", "users")
+	if len(users) != 1 || users[0].(map[string]any)["name"] != "root" {
+		t.Errorf("users = %v; want one root user with the keys", users)
+	}
+}
+
 func TestClusterNamespace(t *testing.T) {
 	tc := &caasv1alpha1.TenantCluster{}
 	tc.Name = "monitoring"
