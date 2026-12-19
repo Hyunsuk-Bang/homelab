@@ -90,10 +90,12 @@ prometheus:
             action: drop
     additionalScrapeConfigs:
       # CyberPower GX1500U via NUT on the Raspberry Pi (tenants can't reach the Pi, so the
-      # management cluster scrapes it).
+      # management cluster scrapes it). The scrape class doesn't reach additional scrape
+      # configs, so the cluster label is set here.
       - job_name: ups
         metrics_path: /ups_metrics
         static_configs:
           - targets: ["192.168.10.15:9199"]
             labels:
               ups: gx1500
+              cluster: mgmt
