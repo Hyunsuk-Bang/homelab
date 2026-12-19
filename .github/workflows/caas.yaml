@@ -1,0 +1,109 @@
+# Tests the caas operator and releases its image, on GitHub-hosted runners.
+#
+# - Every push and pull request that touches caas/ runs the tests.
+# - A push to master releases caas/VERSION: if banghsk99/caas:<VERSION> isn't on Docker Hub yet,
+#   it builds the image (linux/amd64), pushes it, and commits the new tag to
+#   argocd/apps/caas.yaml, which Argo CD then rolls out. To release, bump caas/VERSION in the
+#   same commit as the change. A tag that already exists is never rebuilt or overwritten.
+# - Pull requests from forks get no secrets: they only run the tests.
+#
+# Needs the repo secret DOCKERHUB_TOKEN (a Docker Hub access token with read & write access).
+name: caas
+
+on:
+  push:
+    branches: [master]
+    paths: ["caas/**", ".github/workflows/caas.yaml"]
+  pull_request:
+    paths: ["caas/**", ".github/workflows/caas.yaml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: caas-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: banghsk99/caas
+
+defaults:
+  run:
+    working-directory: caas
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: caas/go.mod
+          cache-dependency-path: caas/go.sum
+      - name: Test (unit + envtest)
+        run: make test
+      - name: Generated code is committed
+        run: git diff --exit-code
+
+  image:
+    needs: test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # only for the tag bump commit
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Read caas/VERSION
+        id: version
+        run: |
+          v=$(tr -d '[:space:]' < VERSION)
+          if ! [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "::error file=caas/VERSION::not a version: '$v'"; exit 1
+          fi
+          echo "tag=$v" >> "$GITHUB_OUTPUT"
+          if docker manifest inspect "$IMAGE:$v" > /dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::$IMAGE:$v is already on Docker Hub, so nothing is released. Bump caas/VERSION to release."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.version.outputs.exists == 'false'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: caas/go.mod
+          cache-dependency-path: caas/go.sum
+      - name: Build the static manager binary
+        if: steps.version.outputs.exists == 'false'
+        run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o manager ./cmd/main.go
+      - if: steps.version.outputs.exists == 'false'
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - if: steps.version.outputs.exists == 'false'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: banghsk99
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Build and push ${{ env.IMAGE }}:${{ steps.version.outputs.tag }}
+        if: steps.version.outputs.exists == 'false'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: caas
+          file: caas/Dockerfile.prebuilt
+          platforms: linux/amd64
+          push: true
+          tags: ${{ env.IMAGE }}:${{ steps.version.outputs.tag }}
+      - name: Roll out through Argo CD (bump argocd/apps/caas.yaml)
+        if: steps.version.outputs.exists == 'false'
+        working-directory: .
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          sed -i -E "s/^(          tag: ).*/\1${TAG}/" argocd/apps/caas.yaml
+          if git diff --quiet; then echo "argocd/apps/caas.yaml already at $TAG"; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "argocd: caas $TAG (released by CI from ${GITHUB_SHA::7})"
+          for i in 1 2 3; do git pull --rebase -q origin master && git push -q origin HEAD:master && exit 0; sleep 5; done
+          echo "::error::could not push the tag bump; set image.tag in argocd/apps/caas.yaml to $TAG by hand"; exit 1

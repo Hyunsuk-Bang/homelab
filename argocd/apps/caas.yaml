@@ -1,6 +1,7 @@
-# The caas operator (cluster-as-a-service), from its in-repo chart. Bump image.tag here to roll
-# out a new build (images are on Docker Hub, banghsk99/caas). Unlike `helm upgrade`, Argo CD
-# also applies the chart's CRDs (crds/), so API changes roll out with the operator.
+# The caas operator (cluster-as-a-service), from its in-repo chart. image.tag is set by CI
+# (.github/workflows/caas.yaml) when caas/VERSION is bumped on master; images are on Docker Hub,
+# banghsk99/caas. Unlike `helm upgrade`, Argo CD also applies the chart's CRDs (crds/), so API
+# changes roll out with the operator.
 #
 # Secrets proxmox-credentials and unifi-credentials exist in caas-system and are not in Git.
 apiVersion: argoproj.io/v1alpha1

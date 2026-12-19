@@ -32,10 +32,12 @@ Gateway, with backends kept pointed at the Services' live LoadBalancer IPs (`int
 - `config/deploy/caas.yaml` — self-contained in-cluster deployment
 
 ## Build & deploy
-`make build` / `make manifests`. Homelab: `docker buildx build --platform linux/amd64`, then
-`docker save` and `k3s ctr -n k8s.io images import` on all three k3s nodes (no registry push), then
-`helm upgrade caas charts/caas -f <current values> --set image.tag=<tag>` (apply `charts/caas/crds/`
-first — Helm doesn't upgrade CRDs).
+`make build` / `make manifests` / `make test`. Releases go through CI
+(`.github/workflows/caas.yaml`, GitHub-hosted runners): bump `VERSION` in the same commit as the
+change and push to `master`. CI runs the tests, builds `banghsk99/caas:<VERSION>` (linux/amd64,
+`Dockerfile.prebuilt`), pushes it to Docker Hub and commits the tag to `argocd/apps/caas.yaml`;
+Argo CD rolls it out, CRDs included. An existing tag is never rebuilt, so a push without a
+`VERSION` bump only runs the tests.
 
 Worker images: `ansible/image-builder` builds once onto the `templates-nfs` storage (NFS on
 192.168.10.16) and publishes a tagged local copy to every Proxmox node; the operator discovers
