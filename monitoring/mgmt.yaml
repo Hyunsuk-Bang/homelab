@@ -6,7 +6,7 @@
 # Agents: agent-hbang.yaml.
 #
 # Not in Git: the Grafana admin Secret monitoring/grafana-admin (keys admin-user, admin-password;
-# random password). Read it with the management kubeconfig:
+# random password), and monitoring/grafana-github-oauth (GitHub login, see grafana.ini below). Read it with the management kubeconfig:
 #   kubectl -n monitoring get secret grafana-admin -o jsonpath='{.data.admin-password}' | base64 -d; echo
 
 # No kube-proxy here (Cilium replaces it); etcd runs on the hosts and needs client certificates
@@ -187,6 +187,21 @@ grafana:
   grafana.ini:
     server:
       root_url: https://grafana.hbanglab.com
+    # GitHub login. Its OAuth App (github.com, Settings -> Developer settings) has the callback
+    # https://grafana.hbanglab.com/login/github. Any GitHub account can complete the login, so the
+    # role rule does the gatekeeping: only the login named below gets a role (server admin), and
+    # role_attribute_strict refuses everyone the rule gives no valid role.
+    # The local admin (grafana-admin Secret) stays as the fallback.
+    auth.github:
+      enabled: true
+      allow_sign_up: true
+      scopes: user:email
+      role_attribute_path: "login == 'Hyunsuk-Bang' && 'GrafanaAdmin'"
+      role_attribute_strict: true
+      allow_assign_grafana_admin: true
+  # The OAuth App's client ID and secret, as GF_AUTH_GITHUB_CLIENT_ID / GF_AUTH_GITHUB_CLIENT_SECRET,
+  # from the Secret monitoring/grafana-github-oauth, created by hand. Never in Git.
+  envFromSecret: grafana-github-oauth
 alertmanager:
   alertmanagerSpec:
     # https://alertmanager.hbanglab.com, through the LAN Gateway.
