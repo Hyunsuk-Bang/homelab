@@ -8,9 +8,6 @@
 # Not in Git: the Grafana admin Secret monitoring/grafana-admin (keys admin-user, admin-password;
 # random password). Read it with the management kubeconfig:
 #   kubectl -n monitoring get secret grafana-admin -o jsonpath='{.data.admin-password}' | base64 -d; echo
-#
-# Moving from the observability tenant (central.yaml): until that stack is retired, this
-# Prometheus also remote-writes everything it has to it, so both stay complete side by side.
 
 # No kube-proxy here (Cilium replaces it); etcd runs on the hosts and needs client certificates
 # to scrape, not wired up yet. The scheduler and controller-manager listen on all addresses.
@@ -78,16 +75,6 @@ prometheus:
           resources:
             requests:
               storage: 60Gi
-    # Temporary, while the observability tenant's stack is compared side by side: forward the raw
-    # samples, this cluster's and those the agents push here, cluster labels included. Not the
-    # results of rules (recording rules, named with a ":", and alerts): that stack evaluates its
-    # own. Remove with central.yaml.
-    remoteWrite:
-      - url: http://10.100.2.201:9090/api/v1/write
-        writeRelabelConfigs:
-          - sourceLabels: [__name__]
-            regex: ".*:.*|ALERTS|ALERTS_FOR_STATE"
-            action: drop
     additionalScrapeConfigs:
       # CyberPower GX1500U via NUT on the Raspberry Pi (tenants can't reach the Pi, so the
       # management cluster scrapes it). The scrape class doesn't reach additional scrape
