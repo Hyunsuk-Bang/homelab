@@ -27,7 +27,10 @@ move there one at a time. Don't run `clusterctl upgrade` against this cluster an
 
 LAN only: https://argocd.hbanglab.com (LoadBalancer IP 172.17.255.11, announced over BGP;
 certificate `*.hbanglab.com` from Let's Encrypt).
-User `admin`. Read the initial password yourself, and change it after the first login:
+Log in with GitHub (Dex). Only the GitHub accounts named in `configs.rbac` in `values.yaml` get a
+role; any other account can log in but sees nothing. CLI: `argocd login argocd.hbanglab.com --sso`.
+
+The local `admin` user is still enabled while GitHub login is new. Its initial password:
 
 ```
 kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d; echo
@@ -56,5 +59,7 @@ Registered: `hbang` (https://172.17.0.2:6443).
 Nothing secret is in Git (this repo is public). Created by hand and referenced by name:
 `caas-system/proxmox-credentials`, `caas-system/unifi-credentials`, `edge/cloudflared-token`, `external-dns/unifi-dns-secret`
 (key `UNIFI_API_KEY`: a copy of the `apiKey` in `caas-system/unifi-credentials`; rotate both together),
-`cert-manager/cloudflare-api-token` (key `api-token`: Zone:DNS:Edit + Zone:Zone:Read on `hbanglab.com` only).
+`cert-manager/cloudflare-api-token` (key `api-token`: Zone:DNS:Edit + Zone:Zone:Read on `hbanglab.com` only),
+`argocd/argocd-dex-github` (keys `clientID`, `clientSecret` of the GitHub OAuth App; label
+`app.kubernetes.io/part-of: argocd`).
 Argo CD doesn't track them, so it never prunes them.

@@ -1,6 +1,7 @@
 # Argo CD on the kubespray management cluster (mgmt01-03).
 #
-# Lean on purpose: one replica of each component, no Dex, no notifications, admin login.
+# Lean on purpose: one replica of each component, no notifications. Login: GitHub, through the
+# bundled Dex (below).
 # Installed once by hand (see README.md), then Argo CD manages itself from this file
 # (apps/argocd.yaml). Chart: argo-helm argo-cd 10.20.12 (Argo CD v3.6.6).
 #
@@ -15,12 +16,30 @@ global:
   domain: argocd.hbanglab.com
 
 configs:
+  cm:
+    # GitHub login through Dex. The OAuth App (github.com, Settings -> Developer settings) has the
+    # callback https://argocd.hbanglab.com/api/dex/callback. Its client ID and secret are in the
+    # Secret argocd/argocd-dex-github (keys clientID, clientSecret; label
+    # app.kubernetes.io/part-of: argocd), created by hand. Never in Git.
+    # Any GitHub account can complete the login, so access is RBAC's job (configs.rbac).
+    dex.config: |
+      connectors:
+        - type: github
+          id: github
+          name: GitHub
+          config:
+            clientID: $argocd-dex-github:clientID
+            clientSecret: $argocd-dex-github:clientSecret
+  rbac:
+    # Logged-in users get no role by default: only those named below can see or do anything.
+    policy.default: ""
+    # Argo CD 3.x matches a Dex user by federated_claims.user_id, which for GitHub is the numeric
+    # account ID (stable across renames): 84240134 is github.com/Hyunsuk-Bang.
+    policy.csv: |
+      g, 84240134, role:admin
   params:
-    # argocd-server keeps serving TLS (self-signed certificate).
+    # argocd-server serves TLS itself (the *.hbanglab.com certificate in argocd-server-tls).
     server.insecure: false
-
-dex:
-  enabled: false
 
 notifications:
   enabled: false
