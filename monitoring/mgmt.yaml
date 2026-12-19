@@ -15,6 +15,161 @@ kubeProxy:
   enabled: false
 kubeEtcd:
   enabled: false
+# kube-state-metrics also turns the tenant platform's own objects into metrics, for the Homelab
+# dashboard (monitoring/extras/homelab-dashboard.json): caas's TenantClusters and their networks
+# (phase, VLAN, subnet, endpoint, workers), and each worker VM (Cluster API Machine + its
+# ProxmoxMachine: VM ID, Proxmox node).
+kube-state-metrics:
+  rbac:
+    extraRules:
+      - apiGroups: [caas.hbang.io]
+        resources: [tenantclusters, tenantclusternetworks]
+        verbs: [list, watch]
+      - apiGroups: [cluster.x-k8s.io]
+        resources: [machines]
+        verbs: [list, watch]
+      - apiGroups: [infrastructure.cluster.x-k8s.io]
+        resources: [proxmoxmachines]
+        verbs: [list, watch]
+  customResourceState:
+    enabled: true
+    config:
+      kind: CustomResourceStateMetrics
+      spec:
+        resources:
+          - groupVersionKind: {group: caas.hbang.io, version: v1alpha1, kind: TenantCluster}
+            metricNamePrefix: caas_tenantcluster
+            labelsFromPath:
+              tenant: [metadata, name]
+            metrics:
+              - name: info
+                help: A tenant cluster, with its version, network and endpoint.
+                each:
+                  type: Info
+                  info:
+                    labelsFromPath:
+                      kubernetes_version: [spec, kubernetesVersion]
+                      endpoint: [status, controlPlaneEndpoint]
+                      vlan: [status, allocation, vlan]
+                      node_subnet: [status, allocation, nodeSubnet]
+                      mgmt_namespace: [status, namespace]
+              - name: phase
+                help: The tenant cluster's phase.
+                each:
+                  type: StateSet
+                  stateSet:
+                    labelName: phase
+                    path: [status, phase]
+                    list: [Pending, Allocating, Provisioning, Ready, Deleting, Failed]
+              - name: control_plane_replicas
+                help: API server replicas (Kamaji) asked for.
+                each:
+                  type: Gauge
+                  gauge:
+                    path: [spec, controlPlane, replicas]
+              - name: workers_desired
+                help: Worker nodes asked for.
+                each:
+                  type: Gauge
+                  gauge:
+                    path: [status, observedWorkers, desired]
+              - name: workers_ready
+                help: Worker nodes ready.
+                each:
+                  type: Gauge
+                  gauge:
+                    path: [status, observedWorkers, ready]
+              - name: condition
+                help: The tenant cluster's conditions (1 when True).
+                each:
+                  type: Gauge
+                  gauge:
+                    path: [status, conditions]
+                    labelsFromPath:
+                      condition: [type]
+                      reason: [reason]
+                    valueFrom: [status]
+          - groupVersionKind: {group: caas.hbang.io, version: v1alpha1, kind: TenantClusterNetwork}
+            metricNamePrefix: caas_network
+            labelsFromPath:
+              network: [metadata, name]
+              tenant: [spec, clusterRef, name]
+            metrics:
+              - name: info
+                help: A tenant network (VLAN), with its addressing.
+                each:
+                  type: Info
+                  info:
+                    labelsFromPath:
+                      vlan: [spec, vlan]
+                      node_subnet: [spec, nodeSubnet]
+                      gateway: [spec, gateway]
+                      lb_start: [spec, loadBalancerRange, start]
+                      lb_end: [spec, loadBalancerRange, end]
+                      provider: [status, provider]
+              - name: allow_internet
+                help: 1 when the network may reach the internet.
+                each:
+                  type: Gauge
+                  gauge:
+                    path: [spec, isolation, allowInternet]
+              - name: phase
+                help: The network's phase.
+                each:
+                  type: StateSet
+                  stateSet:
+                    labelName: phase
+                    path: [status, phase]
+                    list: [Pending, Ready, Failed, Deleting]
+          - groupVersionKind: {group: cluster.x-k8s.io, version: v1beta2, kind: Machine}
+            metricNamePrefix: capi_machine
+            labelsFromPath:
+              machine: [metadata, name]
+              tenant: [spec, clusterName]
+            metrics:
+              - name: info
+                help: A Cluster API machine and the node it became.
+                each:
+                  type: Info
+                  info:
+                    labelsFromPath:
+                      node: [status, nodeRef, name]
+                      version: [spec, version]
+              - name: phase
+                help: The machine's phase.
+                each:
+                  type: StateSet
+                  stateSet:
+                    labelName: phase
+                    path: [status, phase]
+                    list: [Pending, Provisioning, Provisioned, Running, Deleting, Deleted, Failed, Unknown]
+          - groupVersionKind: {group: infrastructure.cluster.x-k8s.io, version: v1alpha2, kind: ProxmoxMachine}
+            metricNamePrefix: capmox_machine
+            labelsFromPath:
+              machine: [metadata, name]
+              tenant: [metadata, labels, cluster.x-k8s.io/cluster-name]
+            metrics:
+              - name: info
+                help: A worker VM on Proxmox.
+                each:
+                  type: Info
+                  info:
+                    labelsFromPath:
+                      vmid: [spec, virtualMachineID]
+                      proxmox_node: [status, proxmoxNode]
+                      vm_status: [status, vmStatus]
+              - name: cores
+                help: The VM's CPU cores.
+                each:
+                  type: Gauge
+                  gauge:
+                    path: [spec, numCores]
+              - name: memory_mib
+                help: The VM's memory, in MiB.
+                each:
+                  type: Gauge
+                  gauge:
+                    path: [spec, memoryMiB]
 grafana:
   admin:
     existingSecret: grafana-admin

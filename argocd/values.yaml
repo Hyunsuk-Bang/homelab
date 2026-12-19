@@ -44,6 +44,13 @@ configs:
 notifications:
   enabled: false
 
+# App health and sync status (argocd_app_info) for the Homelab Grafana dashboard.
+controller:
+  metrics:
+    enabled: true
+    serviceMonitor:
+      enabled: true
+
 server:
   service:
     type: LoadBalancer

@@ -58,6 +58,9 @@ spec:
         domainFilters:
           - hbanglab.com
         triggerLoopOnEvent: true
+        # Record counts for the Homelab Grafana dashboard.
+        serviceMonitor:
+          enabled: true
   destination:
     server: https://kubernetes.default.svc
     namespace: external-dns

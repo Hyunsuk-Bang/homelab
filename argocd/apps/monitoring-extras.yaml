@@ -1,0 +1,23 @@
+# Monitoring add-ons on the management cluster (monitoring/extras/): the Homelab Grafana dashboard
+# and a ServiceMonitor for cert-manager.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: monitoring-extras
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/Hyunsuk-Bang/homelab.git
+    targetRevision: master
+    path: monitoring/extras
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: monitoring
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      # The dashboard ConfigMap is too big for client-side apply's last-applied annotation.
+      - ServerSideApply=true
