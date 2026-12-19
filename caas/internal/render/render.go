@@ -33,13 +33,15 @@ type ProxmoxConfig struct {
 }
 
 const (
-	gvCore      = "cluster.x-k8s.io/v1beta1"
-	gvCoreV1b2  = "cluster.x-k8s.io/v1beta2" // the Cluster only, so far; the rest still apply v1beta1
-	gvBootstrap = "bootstrap.cluster.x-k8s.io/v1beta1"
+	// CAPI's own kinds are applied as v1beta2 (v1beta1 is deprecated and goes away in CAPI v1.16).
+	// Their refs to other objects name only the API group (groupOf); CAPI resolves the version
+	// from the referenced CRD's contract label.
+	gvCore      = "cluster.x-k8s.io/v1beta2"
+	gvBootstrap = "bootstrap.cluster.x-k8s.io/v1beta2"
 	gvInfra     = "infrastructure.cluster.x-k8s.io/v1alpha1"
 	gvKamaji    = "controlplane.cluster.x-k8s.io/v1alpha1"
 	gvAddonHelm = "addons.cluster.x-k8s.io/v1alpha1" // CAAPH
-	gvAddonCRS  = "addons.cluster.x-k8s.io/v1beta1"  // CAPI ClusterResourceSet
+	gvAddonCRS  = "addons.cluster.x-k8s.io/v1beta2"  // CAPI ClusterResourceSet
 
 	credsSuffix         = "-proxmox-credentials"
 	kubeletFeatureGates = "KubeletCrashLoopBackOffMax=true,KubeletEnsureSecretPulledImages=true"
@@ -189,7 +191,7 @@ func Cluster(tc *caasv1alpha1.TenantCluster, net caasv1alpha1.TenantClusterNetwo
 	// any stored change: the API server compares old and new in the applied version, and the stored
 	// Cluster converts back to v1beta1 with the refs' namespace and CAPMOX's contract version
 	// (v1alpha2) filled in, which never matched what was sent.
-	u := obj(gvCoreV1b2, "Cluster", tc.Name, ClusterNamespace(tc), map[string]any{
+	u := obj(gvCore, "Cluster", tc.Name, ClusterNamespace(tc), map[string]any{
 		"clusterNetwork": map[string]any{
 			"pods":     map[string]any{"cidrBlocks": []any{net.Pods}},
 			"services": map[string]any{"cidrBlocks": []any{net.Services}},
@@ -411,15 +413,15 @@ func Workers(tc *caasv1alpha1.TenantCluster, net caasv1alpha1.TenantClusterNetwo
 						"version":     tc.Spec.KubernetesVersion,
 						"bootstrap": map[string]any{
 							"configRef": map[string]any{
-								"apiVersion": gvBootstrap,
-								"kind":       "KubeadmConfigTemplate",
-								"name":       tc.Name + kubeadmConfigSuffix,
+								"apiGroup": groupOf(gvBootstrap),
+								"kind":     "KubeadmConfigTemplate",
+								"name":     tc.Name + kubeadmConfigSuffix,
 							},
 						},
 						"infrastructureRef": map[string]any{
-							"apiVersion": gvInfra,
-							"kind":       "ProxmoxMachineTemplate",
-							"name":       poolName(tc, p),
+							"apiGroup": groupOf(gvInfra),
+							"kind":     "ProxmoxMachineTemplate",
+							"name":     poolName(tc, p),
 						},
 					},
 				},
@@ -436,9 +438,10 @@ func kubeadmConfigTemplate(tc *caasv1alpha1.TenantCluster) *unstructured.Unstruc
 	}
 	join := map[string]any{
 		"nodeRegistration": map[string]any{
-			"kubeletExtraArgs": map[string]any{
-				"provider-id":   providerIDFromMeta,
-				"feature-gates": kubeletFeatureGates, // required on k8s 1.34
+			// v1beta2: a list of name/value pairs (v1beta1 had a map); CAPI keeps it sorted by name.
+			"kubeletExtraArgs": []any{
+				map[string]any{"name": "feature-gates", "value": kubeletFeatureGates}, // required on k8s 1.34
+				map[string]any{"name": "provider-id", "value": providerIDFromMeta},
 			},
 		},
 	}

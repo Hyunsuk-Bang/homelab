@@ -78,6 +78,50 @@ func TestClusterLabels(t *testing.T) {
 	}
 }
 
+// Every CAPI kind is rendered as v1beta2 (v1beta1 goes away in CAPI v1.16).
+func TestCAPIKindsAreV1beta2(t *testing.T) {
+	tc := &caasv1alpha1.TenantCluster{}
+	tc.Name = "demo"
+	tc.Spec.Workers = []caasv1alpha1.WorkerPool{{Name: "lab01"}}
+	net := caasv1alpha1.TenantClusterNetworkSpec{}
+	objs := append([]*unstructured.Unstructured{Cluster(tc, net)}, Workers(tc, net)...)
+	objs = append(objs, Base(tc)...)
+	want := map[string]string{
+		"Cluster":               "cluster.x-k8s.io/v1beta2",
+		"MachineDeployment":     "cluster.x-k8s.io/v1beta2",
+		"KubeadmConfigTemplate": "bootstrap.cluster.x-k8s.io/v1beta2",
+		"ClusterResourceSet":    "addons.cluster.x-k8s.io/v1beta2",
+	}
+	seen := map[string]bool{}
+	for _, o := range objs {
+		if v, ok := want[o.GetKind()]; ok {
+			seen[o.GetKind()] = true
+			if o.GetAPIVersion() != v {
+				t.Errorf("%s %s apiVersion = %q; want %q", o.GetKind(), o.GetName(), o.GetAPIVersion(), v)
+			}
+		}
+		if o.GetKind() == "MachineDeployment" {
+			for ref, path := range map[string][]string{
+				"bootstrap.cluster.x-k8s.io":      {"spec", "template", "spec", "bootstrap", "configRef"},
+				"infrastructure.cluster.x-k8s.io": {"spec", "template", "spec", "infrastructureRef"},
+			} {
+				r, _, _ := unstructuredNested(o.Object, path...)
+				if r["apiGroup"] != ref {
+					t.Errorf("MachineDeployment %s = %v; want apiGroup %s", strings.Join(path, "."), r, ref)
+				}
+				if _, ok := r["apiVersion"]; ok {
+					t.Errorf("MachineDeployment %s has apiVersion; v1beta2 refs carry only apiGroup, kind and name", strings.Join(path, "."))
+				}
+			}
+		}
+	}
+	for k := range want {
+		if !seen[k] {
+			t.Errorf("no %s rendered", k)
+		}
+	}
+}
+
 // The Cluster is applied as v1beta2 with group-only refs: any version in a ref made every apply
 // raise the generation (see Cluster).
 func TestClusterIsV1beta2WithGroupRefs(t *testing.T) {
@@ -289,8 +333,14 @@ func TestMetricsAddons(t *testing.T) {
 	if f["path"] != "/etc/kubeadm/patches/kubeletconfiguration+merge.yaml" || f["content"] != "serverTLSBootstrap: true\n" {
 		t.Errorf("patch file = %v", f)
 	}
-	if args, _, _ := unstructured.NestedStringMap(kct.Object, "spec", "template", "spec", "joinConfiguration", "nodeRegistration", "kubeletExtraArgs"); args["provider-id"] == "" {
-		t.Error("existing kubelet args lost")
+	args, _, _ := unstructured.NestedSlice(kct.Object, "spec", "template", "spec", "joinConfiguration", "nodeRegistration", "kubeletExtraArgs")
+	got := map[string]any{}
+	for _, a := range args {
+		m := a.(map[string]any)
+		got[m["name"].(string)] = m["value"]
+	}
+	if got["provider-id"] == nil || got["provider-id"] == "" || got["feature-gates"] == nil {
+		t.Errorf("kubeletExtraArgs = %v; want provider-id and feature-gates as name/value pairs", args)
 	}
 }
 

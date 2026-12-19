@@ -263,7 +263,7 @@ func (r *TenantClusterReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	var desired, ready int32
 	for _, p := range tc.Spec.Workers {
 		md := &unstructured.Unstructured{}
-		md.SetAPIVersion("cluster.x-k8s.io/v1beta1")
+		md.SetAPIVersion("cluster.x-k8s.io/v1beta2")
 		md.SetKind("MachineDeployment")
 		name := fmt.Sprintf("%s-worker-%s", tc.Name, p.Name)
 		if err := r.Get(ctx, types.NamespacedName{Namespace: nsName, Name: name}, md); err != nil {
