@@ -15,6 +15,7 @@ that syncs them (itself included).
 | `bpf-simulator` | github.com/Hyunsuk-Bang/bpf_simulator `k8s/helm-chart` → cluster **hbang** | automated, prune |
 | `cluster-api-operator` | `cluster-api-operator` 0.30.1, operator only (no providers yet) | automated, **never prunes** |
 | `capi-providers` | `capi-providers/` (provider resources for the operator): core so far | automated, **never prunes** |
+| `external-dns` | `external-dns` 1.24.0 + UniFi webhook 0.11.0: LAN records for `*.hbanglab.com` in the UniFi gateway | automated, prune (records: upsert-only) |
 
 Left out on purpose (installed by other tools): kube-vip (kubespray static pods), the Cluster
 API providers other than core and cert-manager (`clusterctl`), Kamaji (Helm, for now). Core
@@ -51,5 +52,6 @@ Registered: `hbang` (https://172.17.0.2:6443).
 ## Secrets
 
 Nothing secret is in Git (this repo is public). Created by hand and referenced by name:
-`caas-system/proxmox-credentials`, `caas-system/unifi-credentials`, `edge/cloudflared-token`.
+`caas-system/proxmox-credentials`, `caas-system/unifi-credentials`, `edge/cloudflared-token`, `external-dns/unifi-dns-secret`
+(key `UNIFI_API_KEY`: a copy of the `apiKey` in `caas-system/unifi-credentials`; rotate both together).
 Argo CD doesn't track them, so it never prunes them.

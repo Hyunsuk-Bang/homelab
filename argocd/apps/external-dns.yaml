@@ -1,0 +1,68 @@
+# ExternalDNS: keeps LAN DNS records for *.hbanglab.com in the UniFi gateway's DNS server
+# (dnsmasq), from annotations on LoadBalancer Services.
+#
+# - Provider: the UniFi webhook (github.com/home-operations/external-dns-unifi-webhook), a
+#   sidecar that ExternalDNS calls on localhost and that writes UniFi's static DNS records.
+#   It needs UniFi Network >= 9.0 (the gateway runs 10.6).
+# - A Service gets a record only when it carries
+#     external-dns.alpha.kubernetes.io/hostname: <name>.hbanglab.com
+#   and only names under hbanglab.com are ever touched.
+# - Ownership: a TXT record next to each record (prefix k8s.mgmt.) marks it as this instance's.
+#   Records made by hand in UniFi have none, so they're never changed or deleted.
+# - policy upsert-only for now: records are created and updated, never deleted. Switch to sync
+#   once it behaves.
+# - Needs the Secret external-dns/unifi-dns-secret (key UNIFI_API_KEY), created by hand: a copy
+#   of the apiKey in caas-system/unifi-credentials (rotate both together). Never in Git.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: external-dns
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://kubernetes-sigs.github.io/external-dns/
+    chart: external-dns
+    targetRevision: 1.24.0
+    helm:
+      releaseName: external-dns
+      valuesObject:
+        provider:
+          name: webhook
+          webhook:
+            image:
+              repository: ghcr.io/home-operations/external-dns-unifi-webhook
+              tag: 0.11.0@sha256:663442f116d7b45546782bdf7ace50d05ac15cc630c7236d443d69593845e992
+            env:
+              # The gateway, on the VLAN the cluster nodes route through (caas uses it too).
+              - name: UNIFI_HOST
+                value: https://192.168.20.1
+              - name: UNIFI_SITE
+                value: default
+              - name: UNIFI_API_KEY
+                valueFrom:
+                  secretKeyRef:
+                    name: unifi-dns-secret
+                    key: UNIFI_API_KEY
+            readinessProbe:
+              httpGet:
+                path: /readyz
+                port: http-webhook
+        sources:
+          - service
+        policy: upsert-only
+        registry: txt
+        txtOwnerId: mgmt
+        txtPrefix: k8s.mgmt.%{record_type}-
+        domainFilters:
+          - hbanglab.com
+        triggerLoopOnEvent: true
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: external-dns
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
