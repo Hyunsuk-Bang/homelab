@@ -195,7 +195,8 @@ grafana:
     auth.github:
       enabled: true
       allow_sign_up: true
-      scopes: user:email
+      # read:org too: Grafana always reads the user's teams (GET /user/teams 404s without it).
+      scopes: user:email,read:org
       role_attribute_path: "login == 'Hyunsuk-Bang' && 'GrafanaAdmin'"
       role_attribute_strict: true
       allow_assign_grafana_admin: true
