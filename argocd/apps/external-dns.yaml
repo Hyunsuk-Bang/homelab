@@ -10,8 +10,8 @@
 #   (ExternalDNS 0.24 dropped the old external-dns.alpha.kubernetes.io/ prefix; it's ignored.)
 # - Ownership: a TXT record next to each record (prefix k8s.mgmt.) marks it as this instance's.
 #   Records made by hand in UniFi have none, so they're never changed or deleted.
-# - policy upsert-only for now: records are created and updated, never deleted. Switch to sync
-#   once it behaves.
+# - policy sync: a record is deleted once its Service, or the annotation, is gone (e.g. a deleted
+#   tenant cluster's api-<name>). Only records with this instance's TXT record, never others.
 # - Needs the Secret external-dns/unifi-dns-secret (key UNIFI_API_KEY), created by hand: a copy
 #   of the apiKey in caas-system/unifi-credentials (rotate both together). Never in Git.
 apiVersion: argoproj.io/v1alpha1
@@ -51,7 +51,7 @@ spec:
                 port: http-webhook
         sources:
           - service
-        policy: upsert-only
+        policy: sync
         registry: txt
         txtOwnerId: mgmt
         txtPrefix: k8s.mgmt.%{record_type}-

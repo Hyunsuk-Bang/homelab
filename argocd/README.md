@@ -15,7 +15,7 @@ that syncs them (itself included).
 | `bpf-simulator` | github.com/Hyunsuk-Bang/bpf_simulator `k8s/helm-chart` → cluster **hbang** | automated, prune |
 | `cluster-api-operator` | `cluster-api-operator` 0.30.1, operator only (no providers yet) | automated, **never prunes** |
 | `capi-providers` | `capi-providers/` (provider resources for the operator): core so far | automated, **never prunes** |
-| `external-dns` | `external-dns` 1.24.0 + UniFi webhook 0.11.0: LAN records for `*.hbanglab.com` in the UniFi gateway | automated, prune (records: upsert-only) |
+| `external-dns` | `external-dns` 1.24.0 + UniFi webhook 0.11.0: LAN records for `*.hbanglab.com` in the UniFi gateway | automated, prune (records: sync, deletes its own stale records) |
 
 Left out on purpose (installed by other tools): kube-vip (kubespray static pods), the Cluster
 API providers other than core and cert-manager (`clusterctl`), Kamaji (Helm, for now). Core
