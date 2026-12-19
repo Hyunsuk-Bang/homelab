@@ -1,0 +1,24 @@
+# dev: a small tenant for trying things out (one API server, one worker on lab03).
+# Built by caas; declared here and applied by Argo CD (argocd/apps/tenants.yaml, never pruned:
+# to delete it, remove this file, wait until the tenants app is on that commit, then
+# kubectl delete tenantcluster -n default dev).
+apiVersion: caas.hbang.io/v1alpha1
+kind: TenantCluster
+metadata:
+  name: dev
+  namespace: default
+spec:
+  kubernetesVersion: v1.37.3
+  controlPlane:
+    replicas: 1
+  cni:
+    type: cilium
+  workers:
+    # Template IDs are the v1.37.3 images on each Proxmox node.
+    - name: lab03
+      sourceNode: lab03
+      templateID: 113
+      replicas: 1
+      cores: 2
+      memoryMiB: 4096
+      diskGiB: 40
