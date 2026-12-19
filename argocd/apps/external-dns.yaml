@@ -5,8 +5,9 @@
 #   sidecar that ExternalDNS calls on localhost and that writes UniFi's static DNS records.
 #   It needs UniFi Network >= 9.0 (the gateway runs 10.6).
 # - A Service gets a record only when it carries
-#     external-dns.alpha.kubernetes.io/hostname: <name>.hbanglab.com
+#     external-dns.kubernetes.io/hostname: <name>.hbanglab.com
 #   and only names under hbanglab.com are ever touched.
+#   (ExternalDNS 0.24 dropped the old external-dns.alpha.kubernetes.io/ prefix; it's ignored.)
 # - Ownership: a TXT record next to each record (prefix k8s.mgmt.) marks it as this instance's.
 #   Records made by hand in UniFi have none, so they're never changed or deleted.
 # - policy upsert-only for now: records are created and updated, never deleted. Switch to sync

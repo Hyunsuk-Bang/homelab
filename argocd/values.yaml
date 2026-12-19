@@ -29,4 +29,4 @@ server:
     annotations:
       lbipam.cilium.io/ips: "172.17.255.11"
       # LAN DNS record, kept by ExternalDNS in the UniFi gateway (apps/external-dns.yaml).
-      external-dns.alpha.kubernetes.io/hostname: argocd.hbanglab.com
+      external-dns.kubernetes.io/hostname: argocd.hbanglab.com
