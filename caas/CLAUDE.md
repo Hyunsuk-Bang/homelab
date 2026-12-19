@@ -16,6 +16,11 @@ With `--edge-gateway`, tenants that set `spec.ingress.hostnames` can publish app
 the tenant attached to `caas-edge/edge` is copied onto the management cluster's internet-facing
 Gateway, with backends kept pointed at the Services' live LoadBalancer IPs (`internal/edge`).
 
+With `DNS_DOMAIN` (env only, chart `dns.domain`), each API server also gets the name
+`api-<name>.<domain>`: a cert SAN (Kamaji reissues the certificate from the same CA) and an
+`external-dns.kubernetes.io/hostname` annotation on its LoadBalancer Service, both through the
+KamajiControlPlane's `spec.network`. `controlPlaneEndpoint` stays the IP.
+
 ## Layout
 - `api/v1alpha1/` — CRDs (`TenantCluster`, `TenantClusterNetwork`)
 - `internal/controller/` — the reconcilers (TenantCluster orchestrates; TenantClusterNetwork owns UniFi;

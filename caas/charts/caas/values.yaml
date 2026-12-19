@@ -60,6 +60,12 @@ network:
   dns: "8.8.8.8,1.1.1.1"
   controlPlaneVIPPool: "172.17.0.0/16"
 
+# DNS: with a domain, each cluster's API server also gets the name api-<name>.<domain>, in its
+# certificate (SAN) and as a DNS record (an ExternalDNS annotation on its LoadBalancer Service).
+# Empty: the API servers are reached by IP only.
+dns:
+  domain: ""
+
 # Edge: tenants with spec.ingress publish HTTPRoutes (granted hostnames only) on this
 # management-cluster Gateway ("namespace/name"). Empty disables the edge controller. The Gateway
 # must accept routes from namespaces labelled caas.hbang.io/edge=true.

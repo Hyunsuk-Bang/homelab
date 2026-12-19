@@ -206,7 +206,7 @@ func TestCiliumReplacesKubeProxy(t *testing.T) {
 	tc.Name = "demo"
 	tc.Spec.CNI.Type = "cilium"
 
-	addons, _, _ := unstructured.NestedMap(ControlPlane(tc).Object, "spec", "addons")
+	addons, _, _ := unstructured.NestedMap(ControlPlane(tc, "").Object, "spec", "addons")
 	if _, ok := addons["kubeProxy"]; ok {
 		t.Errorf("kubeProxy addon rendered alongside Cilium: %v", addons)
 	}
@@ -222,7 +222,7 @@ func TestCiliumReplacesKubeProxy(t *testing.T) {
 	}
 
 	tc.Spec.CNI.Type = "none"
-	addons, _, _ = unstructured.NestedMap(ControlPlane(tc).Object, "spec", "addons")
+	addons, _, _ = unstructured.NestedMap(ControlPlane(tc, "").Object, "spec", "addons")
 	if _, ok := addons["kubeProxy"]; !ok {
 		t.Errorf("kubeProxy addon missing without a CNI: %v", addons)
 	}
@@ -291,11 +291,11 @@ func TestBaseGrantsKubeletAPI(t *testing.T) {
 func TestKonnectivityAlwaysOn(t *testing.T) {
 	tc := &caasv1alpha1.TenantCluster{}
 	tc.Name = "demo"
-	port, found, _ := unstructured.NestedInt64(ControlPlane(tc).Object, "spec", "addons", "konnectivity", "server", "port")
+	port, found, _ := unstructured.NestedInt64(ControlPlane(tc, "").Object, "spec", "addons", "konnectivity", "server", "port")
 	if !found || port != KonnectivityPort {
 		t.Fatalf("konnectivity server port = %d (found %v)", port, found)
 	}
-	mode, _, _ := unstructured.NestedString(ControlPlane(tc).Object, "spec", "addons", "konnectivity", "agent", "mode")
+	mode, _, _ := unstructured.NestedString(ControlPlane(tc, "").Object, "spec", "addons", "konnectivity", "agent", "mode")
 	if mode != "DaemonSet" {
 		t.Errorf("agent mode = %q", mode)
 	}
@@ -368,5 +368,28 @@ func TestClusterNamespace(t *testing.T) {
 	tc.Status.Namespace = "monitoring"
 	if got := ClusterNamespace(tc); got != "monitoring" {
 		t.Errorf("recorded namespace: got %q, want monitoring", got)
+	}
+}
+
+func TestControlPlaneDNSName(t *testing.T) {
+	tc := &caasv1alpha1.TenantCluster{}
+	tc.Name = "hbang"
+
+	network, _, _ := unstructured.NestedMap(ControlPlane(tc, "").Object, "spec", "network")
+	if len(network) != 1 || network["serviceType"] != "LoadBalancer" {
+		t.Errorf("without a domain the network must be only serviceType LoadBalancer, got %v", network)
+	}
+
+	cp := ControlPlane(tc, "hbanglab.com").Object
+	sans, _, _ := unstructured.NestedStringSlice(cp, "spec", "network", "certSANs")
+	if len(sans) != 1 || sans[0] != "api-hbang.hbanglab.com" {
+		t.Errorf("certSANs = %v, want [api-hbang.hbanglab.com]", sans)
+	}
+	annotations, _, _ := unstructured.NestedStringMap(cp, "spec", "network", "serviceAnnotations")
+	if got := annotations["external-dns.kubernetes.io/hostname"]; got != "api-hbang.hbanglab.com" || len(annotations) != 1 {
+		t.Errorf("serviceAnnotations = %v, want only the ExternalDNS hostname api-hbang.hbanglab.com", annotations)
+	}
+	if typ, _, _ := unstructured.NestedString(cp, "spec", "network", "serviceType"); typ != "LoadBalancer" {
+		t.Errorf("serviceType = %q, want LoadBalancer", typ)
 	}
 }

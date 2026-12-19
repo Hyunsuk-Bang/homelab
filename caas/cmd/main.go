@@ -127,6 +127,8 @@ func main() {
 		"Comma-separated DNS servers for tenant nodes")
 	flag.StringVar(&netCPPool, "network-cp-vip-pool", valueOrEnv("NETWORK_CP_VIP_POOL", "172.17.0.0/16"),
 		"Management-side pool Kamaji control-plane VIPs come from (tenants may reach it on tcp/6443)")
+	// From the environment only (no flag), so a chart that sets it can't crash an older image.
+	dnsDomain := os.Getenv("DNS_DOMAIN")
 	var edgeGateway string
 	flag.StringVar(&edgeGateway, "edge-gateway", valueOrEnv("EDGE_GATEWAY", ""),
 		"namespace/name of the management cluster's internet-facing Gateway; tenants with spec.ingress "+
@@ -246,6 +248,7 @@ func main() {
 			Secret:  proxmoxSecret,
 		},
 		Network:   netCfg,
+		DNSDomain: dnsDomain,
 		APIReader: mgr.GetAPIReader(),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "TenantCluster")

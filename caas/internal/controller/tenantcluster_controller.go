@@ -49,6 +49,9 @@ type TenantClusterReconciler struct {
 	Scheme  *runtime.Scheme
 	Proxmox render.ProxmoxConfig
 	Network allocator.Config
+	// DNSDomain, when set, gives each cluster's API server the name api-<name>.<DNSDomain>
+	// (certificate SAN + ExternalDNS record). Empty: IP only.
+	DNSDomain string
 	// APIReader (uncached) so allocation never misses a just-created network.
 	APIReader client.Reader
 }
@@ -224,7 +227,7 @@ func (r *TenantClusterReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 
 	// Kamaji only assigns the endpoint once the owning Cluster exists, so the Cluster
 	// must not be gated on the endpoint.
-	kcp := render.ControlPlane(tc)
+	kcp := render.ControlPlane(tc, r.DNSDomain)
 	bundle := []*unstructured.Unstructured{kcp, render.Cluster(tc, net), render.CredentialsSecret(tc, r.Proxmox)}
 	for _, o := range append(bundle, render.Base(tc)...) {
 		if err := r.apply(ctx, tc, o); err != nil {

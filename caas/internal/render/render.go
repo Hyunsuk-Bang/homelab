@@ -104,9 +104,28 @@ func KubeProxyReplaced(tc *caasv1alpha1.TenantCluster) bool {
 	return tc.Spec.CNI.Type != "none"
 }
 
+// ExternalDNSHostnameAnnotation asks ExternalDNS for a DNS record for a Service. ExternalDNS
+// 0.24+ ignores the older external-dns.alpha.kubernetes.io/ prefix.
+const ExternalDNSHostnameAnnotation = "external-dns.kubernetes.io/hostname"
+
+// APIServerHostname is the DNS name of a cluster's API server, api-<name>.<domain>, or "" when
+// domain is empty. Cluster names are DNS labels of at most 55 characters, so it fits a label.
+func APIServerHostname(tc *caasv1alpha1.TenantCluster, domain string) string {
+	if domain == "" {
+		return ""
+	}
+	return "api-" + tc.Name + "." + domain
+}
+
 // ControlPlane renders the KamajiControlPlane. It does not depend on the
 // allocation, so it can be applied first to obtain the control-plane VIP.
-func ControlPlane(tc *caasv1alpha1.TenantCluster) *unstructured.Unstructured {
+//
+// With a dnsDomain, the API server also gets the name api-<name>.<dnsDomain>: Kamaji adds it to
+// the serving certificate (and reissues the certificate, from the same CA, for a running
+// cluster), and the annotation on the control plane's LoadBalancer Service has ExternalDNS
+// publish the record. controlPlaneEndpoint stays the IP, so nothing in the cluster depends on
+// the name.
+func ControlPlane(tc *caasv1alpha1.TenantCluster, dnsDomain string) *unstructured.Unstructured {
 	addons := map[string]any{"coreDNS": map[string]any{}}
 	if !KubeProxyReplaced(tc) {
 		addons["kubeProxy"] = map[string]any{}
@@ -119,6 +138,11 @@ func ControlPlane(tc *caasv1alpha1.TenantCluster) *unstructured.Unstructured {
 		"server": map[string]any{"port": int64(KonnectivityPort)},
 		"agent":  map[string]any{"mode": "DaemonSet"},
 	}
+	network := map[string]any{"serviceType": "LoadBalancer"}
+	if host := APIServerHostname(tc, dnsDomain); host != "" {
+		network["certSANs"] = []any{host}
+		network["serviceAnnotations"] = map[string]any{ExternalDNSHostnameAnnotation: host}
+	}
 	return obj(gvKamaji, "KamajiControlPlane", tc.Name, ClusterNamespace(tc), map[string]any{
 		"dataStoreName": "default",
 		"addons":        addons,
@@ -126,7 +150,7 @@ func ControlPlane(tc *caasv1alpha1.TenantCluster) *unstructured.Unstructured {
 			"cgroupfs":              "systemd",
 			"preferredAddressTypes": []any{"InternalIP"},
 		},
-		"network":  map[string]any{"serviceType": "LoadBalancer"},
+		"network":  network,
 		"replicas": int64(tc.Spec.ControlPlane.Replicas),
 		"version":  tc.Spec.KubernetesVersion,
 	})
