@@ -1,5 +1,5 @@
 # *.hbanglab.com, for Argo CD's UI (argocd.hbanglab.com). Argo CD serves the Secret
-# argocd-server-tls when it exists and reloads it on renewal, so it's issued under that name.
+# argocd-server-tls when it exists, so it's issued under that name.
 #
 # A wildcard keeps the individual LAN names out of the public Certificate Transparency logs.
 # It covers one level only (argocd.hbanglab.com, not a.b.hbanglab.com), and not hbanglab.com.
@@ -11,6 +11,11 @@ metadata:
   namespace: argocd
 spec:
   secretName: argocd-server-tls
+  # Argo CD only watches Secrets with this label: without it, argocd-server keeps serving the old
+  # certificate after a renewal until it restarts.
+  secretTemplate:
+    labels:
+      app.kubernetes.io/part-of: argocd
   dnsNames:
     - "*.hbanglab.com"
   privateKey:
