@@ -1,0 +1,71 @@
+# Builds Kamaji from the fork github.com/Hyunsuk-Bang/kamaji and pushes banghsk99/kamaji.
+#
+# Why a fork: upstream Kamaji refuses Kubernetes versions above the one it was built for
+# (v1.37 as of Dec 2026). The fork's k8s-v1.38 branch raises that to v1.38. Once upstream
+# ships v1.38 support, go back to clastix/kamaji and delete this workflow.
+#
+# - Builds KAMAJI_REF (a commit on the fork) with ko, as upstream does, for linux/amd64, and
+#   pushes banghsk99/kamaji:<TAG>. A tag that already exists is never rebuilt.
+# - To build another commit: change KAMAJI_REF and TAG below and push, or run it by hand.
+# - The mgmt cluster runs it through the kamaji Helm release in kamaji-system (installed by hand,
+#   not Argo CD): helm upgrade --reuse-values --set image.repository=banghsk99/kamaji,image.tag=<TAG>.
+#
+# Needs the repo secret DOCKERHUB_TOKEN (the same one caas.yaml uses).
+name: kamaji
+
+on:
+  push:
+    branches: [master]
+    paths: [".github/workflows/kamaji.yaml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kamaji
+  cancel-in-progress: false
+
+env:
+  IMAGE: docker.io/banghsk99/kamaji
+  KAMAJI_REPO: Hyunsuk-Bang/kamaji
+  KAMAJI_REF: 9604111c4e72a89d5cb6a9f9bdde2421d3d5c85c # k8s-v1.38: Kubernetes v1.38 support
+  TAG: k8s-v1.38-9604111
+  KO_VERSION: v0.18.1 # what upstream's Makefile installs
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.KAMAJI_REPO }}
+          ref: ${{ env.KAMAJI_REF }}
+          persist-credentials: false
+      - name: Skip if the tag exists
+        id: exists
+        run: |
+          if docker manifest inspect "$IMAGE:$TAG" > /dev/null 2>&1; then
+            echo "$IMAGE:$TAG is already on Docker Hub, not rebuilding"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: steps.exists.outputs.skip != 'true'
+        with:
+          go-version-file: go.mod
+      - name: Build and push
+        if: steps.exists.outputs.skip != 'true'
+        env:
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          CGO_ENABLED=0 go install "github.com/google/ko@$KO_VERSION"
+          echo "$DOCKERHUB_TOKEN" | ko login docker.io --username banghsk99 --password-stdin
+          export LD_FLAGS="-X github.com/clastix/kamaji/internal.GitCommit=${KAMAJI_REF:0:7} \
+            -X github.com/clastix/kamaji/internal.GitTag=$TAG \
+            -X github.com/clastix/kamaji/internal.GitDirty= \
+            -X github.com/clastix/kamaji/internal.GitRepo=https://github.com/$KAMAJI_REPO \
+            -X github.com/clastix/kamaji/internal.BuildTime=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          KO_DOCKER_REPO="$IMAGE" ko build . --bare --tags "$TAG" --platform linux/amd64 \
+            --image-label "org.opencontainers.image.source=https://github.com/$KAMAJI_REPO" \
+            --image-label "org.opencontainers.image.revision=$KAMAJI_REF" \
+            --image-label "org.opencontainers.image.version=$TAG"
