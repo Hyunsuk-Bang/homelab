@@ -29,8 +29,8 @@ concurrency:
 env:
   IMAGE: docker.io/banghsk99/kamaji
   KAMAJI_REPO: Hyunsuk-Bang/kamaji
-  KAMAJI_REF: 9604111c4e72a89d5cb6a9f9bdde2421d3d5c85c # k8s-v1.38: Kubernetes v1.38 support
-  TAG: k8s-v1.38-9604111
+  KAMAJI_REF: 727f153321cd52684f9b988627963acee84cdd6c # k8s-v1.38: v1.38 support + Konnectivity v0.37.3 fallback
+  TAG: k8s-v1.38-727f153
   KO_VERSION: v0.18.1 # what upstream's Makefile installs
 
 jobs:
