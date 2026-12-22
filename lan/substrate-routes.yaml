@@ -1,0 +1,83 @@
+# The substrate tenant's Prometheus and Jaeger UIs on the LAN Gateway (gateway.yaml), at
+# https://{prometheus,jaeger}.substrate.hbanglab.com. LAN only. Names under substrate.hbanglab.com
+# are covered by the *.substrate.hbanglab.com name on the Gateway's certificate; ExternalDNS
+# publishes each route's hostname (UniFi can't hold a wildcard record).
+#
+# The backends live in the tenant, so each is a selectorless Service plus an EndpointSlice holding
+# the tenant LoadBalancer IP (the pattern caas's edge controller uses). Those IPs are pinned in the
+# tenant by Services otel-system/prometheus-lb (10.100.2.200) and otel-system/jaeger-lb
+# (10.100.2.201), applied there by hand (the tenant has no GitOps). Delete this file with the tenant.
+apiVersion: v1
+kind: Service
+metadata:
+  name: substrate-prometheus
+  namespace: lan
+spec:
+  ports:
+    - {name: http, port: 9090, targetPort: 9090, protocol: TCP}
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata:
+  name: substrate-prometheus
+  namespace: lan
+  labels:
+    kubernetes.io/service-name: substrate-prometheus
+    # Not the EndpointSlice controller's: it leaves slices with another manager alone.
+    endpointslice.kubernetes.io/managed-by: homelab.hbanglab.com
+addressType: IPv4
+ports:
+  - {name: http, port: 9090, protocol: TCP}
+endpoints:
+  - addresses: ["10.100.2.200"]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: substrate-prometheus
+  namespace: lan
+spec:
+  parentRefs:
+    - {group: gateway.networking.k8s.io, kind: Gateway, namespace: lan, name: lan, sectionName: https}
+  hostnames: [prometheus.substrate.hbanglab.com]
+  rules:
+    - backendRefs:
+        - name: substrate-prometheus
+          port: 9090
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: substrate-jaeger
+  namespace: lan
+spec:
+  ports:
+    - {name: http, port: 16686, targetPort: 16686, protocol: TCP}
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata:
+  name: substrate-jaeger
+  namespace: lan
+  labels:
+    kubernetes.io/service-name: substrate-jaeger
+    endpointslice.kubernetes.io/managed-by: homelab.hbanglab.com
+addressType: IPv4
+ports:
+  - {name: http, port: 16686, protocol: TCP}
+endpoints:
+  - addresses: ["10.100.2.201"]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: substrate-jaeger
+  namespace: lan
+spec:
+  parentRefs:
+    - {group: gateway.networking.k8s.io, kind: Gateway, namespace: lan, name: lan, sectionName: https}
+  hostnames: [jaeger.substrate.hbanglab.com]
+  rules:
+    - backendRefs:
+        - name: substrate-jaeger
+          port: 16686
