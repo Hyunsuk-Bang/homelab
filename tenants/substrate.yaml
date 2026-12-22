@@ -1,0 +1,37 @@
+# substrate: proof of concept for Agent Substrate (github.com/agent-substrate/substrate),
+# which needs Kubernetes 1.37+ for the v1 PodCertificateRequest and ClusterTrustBundle APIs.
+# gVisor sandboxes only (microVMs would need nested virtualization). Delete when done.
+apiVersion: caas.hbang.io/v1alpha1
+kind: TenantCluster
+metadata:
+  name: substrate
+  namespace: default
+spec:
+  kubernetesVersion: v1.37.4
+  controlPlane:
+    replicas: 3
+  cni:
+    type: cilium
+  workers:
+    # Template IDs are the v1.37.4 images on each Proxmox node.
+    - name: lab01
+      sourceNode: lab01
+      templateID: 127
+      replicas: 1
+      cores: 6
+      memoryMiB: 16384
+      diskGiB: 100
+    - name: lab02
+      sourceNode: lab02
+      templateID: 128
+      replicas: 1
+      cores: 6
+      memoryMiB: 16384
+      diskGiB: 100
+    - name: lab03
+      sourceNode: lab03
+      templateID: 130
+      replicas: 1
+      cores: 6
+      memoryMiB: 16384
+      diskGiB: 100
