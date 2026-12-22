@@ -7,6 +7,11 @@
 # the tenant LoadBalancer IP (the pattern caas's edge controller uses). Those IPs are pinned in the
 # tenant by Services otel-system/prometheus-lb (10.100.2.200) and otel-system/jaeger-lb
 # (10.100.2.201), applied there by hand (the tenant has no GitOps). Delete this file with the tenant.
+#
+# Argo CD does NOT apply the EndpointSlices: its default resource.exclusions skip that kind (kept on
+# purpose, see argocd/values.yaml), so it syncs the rest and reports Synced. Apply them by hand:
+#   yq 'select(.kind == "EndpointSlice")' lan/substrate-routes.yaml | kubectl apply -f -
+# Without them the routes answer 503 "no healthy upstream".
 apiVersion: v1
 kind: Service
 metadata:
