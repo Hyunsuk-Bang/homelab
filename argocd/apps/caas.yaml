@@ -25,6 +25,10 @@ spec:
         # api-<name>.hbanglab.com for every cluster's API server (ExternalDNS, apps/external-dns.yaml).
         dns:
           domain: hbanglab.com
+        # VLANs auto-allocated to tenant networks (created in UniFi by caas). Already taken in
+        # UniFi: 10, 16, 17, 18, 20, 99. Each tenant also gets a /24 of 10.100.0.0/16.
+        network:
+          vlanRange: "30-49"
         proxmox:
           existingSecret: proxmox-credentials
         unifi:
