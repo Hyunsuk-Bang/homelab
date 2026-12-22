@@ -7,7 +7,7 @@
 # Adding a service: an HTTPRoute in an allowed namespace (allowedRoutes below), with its
 # hostname under hbanglab.com and parentRef lan/lan, sectionName https. ExternalDNS publishes
 # the name. Routes so far: monitoring/extras/lan-routes.yaml (Grafana, Prometheus,
-# Alertmanager).
+# Alertmanager) and lan/caas-route.yaml (the caas UI).
 #
 # LAN only: nothing forwards to it from the internet (that's the edge Gateway, ../edge).
 apiVersion: v1
@@ -61,7 +61,7 @@ spec:
             matchExpressions:
               - key: kubernetes.io/metadata.name
                 operator: In
-                values: [lan, monitoring]
+                values: [lan, monitoring, caas-system]
     # Only redirects to HTTPS (http-redirect below).
     - name: http
       protocol: HTTP

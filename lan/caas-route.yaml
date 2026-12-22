@@ -1,0 +1,16 @@
+# The caas web UI at https://caas.hbanglab.com, on the LAN Gateway (gateway.yaml). LAN only, like
+# everything on that Gateway. The UI has no login of its own: anyone who can reach it can create
+# and delete tenant clusters, as with its NodePort (caas-web, :30090), which stays.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: caas
+  namespace: caas-system
+spec:
+  parentRefs:
+    - {group: gateway.networking.k8s.io, kind: Gateway, namespace: lan, name: lan, sectionName: https}
+  hostnames: [caas.hbanglab.com]
+  rules:
+    - backendRefs:
+        - name: caas-web
+          port: 8090
