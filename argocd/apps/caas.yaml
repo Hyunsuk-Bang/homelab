@@ -19,7 +19,7 @@ spec:
       releaseName: caas
       valuesObject:
         image:
-          tag: 0.2.18-dev
+          tag: 0.2.19-dev
         edge:
           gateway: edge/edge
         # api-<name>.hbanglab.com for every cluster's API server (ExternalDNS, apps/external-dns.yaml).
