@@ -1,0 +1,638 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Substrate</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --page: #EEF1F4;
+    --surface: #FFFFFF;
+    --ink: #1C2430;
+    --muted: #5B6675;
+    --line: #D9DEE4;
+    --accent: #0F6E74;
+    --track: #CFE5E6;
+    --lane: #E3E8ED;
+    --good: #0aac23;
+    --warning: #fbb315;
+    --serious: #f18a59;
+    --critical: #dc3c3d;
+    --flash: #D6EEEF;
+    --sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --page: #12161B;
+      --surface: #1A2027;
+      --ink: #E4E9EF;
+      --muted: #94A1AF;
+      --line: #2C343E;
+      --accent: #5DB8BD;
+      --track: #22403F;
+      --lane: #161B21;
+      --flash: #1F4547;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--page);
+    color: var(--ink);
+    font: 15px/1.5 var(--sans);
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: var(--accent); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+  .mono { font-family: var(--mono); font-size: 0.86em; }
+  .muted { color: var(--muted); }
+  .num { font-variant-numeric: tabular-nums; }
+
+  .wrap { max-width: 1320px; margin: 0 auto; padding: 28px 32px 64px; }
+
+  /* Header: the install's name, then whether the data is live. */
+  header.top {
+    display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 28px;
+    justify-content: space-between;
+  }
+  h1 { font-size: 28px; line-height: 1.15; font-weight: 650; letter-spacing: -0.015em; margin: 0; }
+  h1 .cluster { font-weight: 400; color: var(--muted); }
+  .live { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 20px; font-size: 14px; color: var(--muted); }
+  .live .pulse { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--good); margin-right: 6px; vertical-align: 1px; }
+  .live.stale .pulse { background: var(--critical); }
+  .summary { font-size: 19px; line-height: 1.45; max-width: 64ch; margin: 18px 0 30px; }
+  .summary strong { font-weight: 650; }
+
+  .banner {
+    border-left: 4px solid var(--critical); background: var(--surface);
+    padding: 10px 14px; margin: 0 0 24px; border-radius: 0 6px 6px 0;
+  }
+  .banner[hidden] { display: none; }
+
+  h2 { font-size: 17px; font-weight: 650; margin: 0 0 4px; }
+  .section-note { color: var(--muted); font-size: 14px; margin: 0 0 14px; max-width: 72ch; }
+  section { margin-top: 44px; }
+  section.placement { margin-top: 0; }
+  .section-error { color: var(--critical); font-size: 14px; margin: 0 0 12px; }
+
+  /* Placement map: one lane per Kubernetes node, the Substrate workers on it, their actors. */
+  .map { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); }
+  .lane { background: var(--lane); border-radius: 10px; padding: 12px; min-height: 140px; }
+  .lane-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding: 2px 4px 10px; }
+  .lane-head .node { font-weight: 650; font-size: 16px; }
+  .lane-head .meta { font-size: 13px; color: var(--muted); }
+  .lane.unplaced { background: transparent; border: 1.5px dashed var(--line); }
+  .lane-empty { color: var(--muted); font-size: 14px; padding: 4px; }
+
+  .worker { background: var(--surface); border-radius: 8px; padding: 12px; border: 1px solid var(--line); }
+  .worker + .worker { margin-top: 10px; }
+  .worker-head {
+    display: flex; justify-content: space-between; gap: 8px; align-items: baseline;
+    width: 100%; background: none; border: 0; padding: 0; color: inherit; font: inherit; text-align: left; cursor: pointer;
+  }
+  .worker-head .pool { font-weight: 600; }
+  .worker-head .id { color: var(--muted); }
+  .meters { display: grid; grid-template-columns: auto 1fr auto; gap: 6px 10px; align-items: center; margin: 10px 0 2px; font-size: 13px; }
+  .meters .label { color: var(--muted); }
+  .meter { height: 8px; border-radius: 4px; background: var(--track); overflow: hidden; }
+  .meter > span { display: block; height: 100%; border-radius: 4px; background: var(--accent); }
+  .meter.high > span { background: var(--warning); }
+  .meter.full > span { background: var(--critical); }
+  .slots { font-size: 13px; color: var(--muted); margin-top: 6px; }
+
+  .actors { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+  .actor {
+    display: grid; grid-template-columns: 1fr auto; gap: 0 10px; align-items: center;
+    width: 100%; text-align: left; font: inherit; color: inherit; cursor: pointer;
+    background: var(--page); border: 1px solid var(--line); border-radius: 6px; padding: 7px 10px;
+  }
+  .actor:hover { border-color: var(--accent); }
+  .actor .name { font-weight: 600; overflow-wrap: anywhere; }
+  .actor .space { grid-column: 1; font-size: 13px; color: var(--muted); }
+  .actor .state { grid-row: 1 / span 2; grid-column: 2; font-size: 13px; text-align: right; }
+  .actor .ver { display: block; color: var(--muted); }
+  .actor.changed { animation: flash 1.6s ease-out; }
+  @keyframes flash { from { background: var(--flash); border-color: var(--accent); } }
+  @media (prefers-reduced-motion: reduce) { .actor.changed { animation: none; } }
+
+  /* State: a glyph and a word, never color alone. */
+  .st { white-space: nowrap; }
+  .st::before { display: inline-block; width: 1.1em; text-align: center; margin-right: 3px; font-weight: 700; }
+  .st.good::before { content: "\2713"; color: var(--good); }
+  .st.warning::before { content: "\25D0"; color: var(--warning); }
+  .st.serious::before { content: "\25B2"; color: var(--serious); font-size: 0.8em; }
+  .st.critical::before { content: "\2715"; color: var(--critical); }
+  .st.idle::before { content: "\25CB"; color: var(--muted); }
+
+  /* Tables. */
+  .grid2 { display: grid; gap: 0 40px; grid-template-columns: repeat(auto-fit, minmax(520px, 1fr)); }
+  .scroll { overflow-x: auto; background: var(--surface); border-radius: 8px; border: 1px solid var(--line); }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; }
+  th, td { text-align: left; padding: 8px 12px; vertical-align: top; }
+  th { font-weight: 600; color: var(--muted); font-size: 13px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  tbody tr + tr td { border-top: 1px solid var(--line); }
+  td.empty { color: var(--muted); }
+  td .sub { display: block; color: var(--muted); font-size: 13px; }
+  button.link { background: none; border: 0; padding: 0; font: inherit; color: var(--accent); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+
+  /* Detail dialog. */
+  dialog {
+    border: 1px solid var(--line); border-radius: 10px; padding: 0; width: min(760px, calc(100vw - 32px));
+    max-height: calc(100vh - 64px); background: var(--surface); color: var(--ink);
+  }
+  dialog::backdrop { background: rgb(18 22 27 / 0.45); }
+  .dlg-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 18px 22px 8px; position: sticky; top: 0; background: var(--surface); }
+  .dlg-head h3 { margin: 0; font-size: 19px; overflow-wrap: anywhere; }
+  .dlg-body { padding: 4px 22px 22px; }
+  .close { font: inherit; background: none; border: 1px solid var(--line); border-radius: 6px; padding: 4px 12px; color: inherit; cursor: pointer; }
+  dl.kv { display: grid; grid-template-columns: max-content 1fr; gap: 6px 18px; margin: 8px 0 16px; font-size: 14px; }
+  dl.kv dt { color: var(--muted); }
+  dl.kv dd { margin: 0; overflow-wrap: anywhere; }
+  h4 { font-size: 14px; margin: 18px 0 6px; }
+  details summary { cursor: pointer; color: var(--muted); font-size: 14px; margin-top: 16px; }
+  pre { background: var(--page); border-radius: 6px; padding: 12px; overflow: auto; font: 12.5px/1.5 var(--mono); max-height: 50vh; }
+
+  footer { margin-top: 48px; color: var(--muted); font-size: 13px; }
+
+  @media (max-width: 640px) {
+    .wrap { padding: 20px 16px 48px; }
+    .grid2 { grid-template-columns: 1fr; }
+    .summary { font-size: 17px; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <h1>Agent Substrate <span class="cluster" id="cluster"></span></h1>
+    <div class="live" id="live" aria-live="polite">
+      <span><span class="pulse" aria-hidden="true"></span><span id="updated">Loading</span></span>
+      <span id="links"></span>
+    </div>
+  </header>
+  <p class="summary" id="summary">Reading the control plane.</p>
+  <div class="banner" id="banner" role="alert" hidden></div>
+
+  <section class="placement" aria-labelledby="h-placement">
+    <h2 id="h-placement">Placement</h2>
+    <p class="section-note">Each column is a Kubernetes node, each block a Substrate worker on it, each row inside a worker an actor it hosts. Select an actor or worker for its details.</p>
+    <p class="section-error" id="err-placement" hidden></p>
+    <div class="map" id="map"></div>
+  </section>
+
+  <section aria-labelledby="h-actors">
+    <h2 id="h-actors">Actors</h2>
+    <p class="section-error" id="err-actors" hidden></p>
+    <div class="scroll"><table>
+      <thead><tr><th scope="col">Actor</th><th scope="col">State</th><th scope="col">Template</th><th scope="col">Worker pod</th><th scope="col">Node</th><th scope="col">Pod IPs</th><th scope="col" class="num">Version</th><th scope="col" class="num">Snapshots</th><th scope="col">Age</th></tr></thead>
+      <tbody id="actors"></tbody>
+    </table></div>
+  </section>
+
+  <section aria-labelledby="h-templates">
+    <h2 id="h-templates">Actor templates</h2>
+    <p class="section-note">What an actor starts from. The golden snapshot is the warm image new actors resume from instead of booting.</p>
+    <p class="section-error" id="err-templates" hidden></p>
+    <div class="scroll"><table>
+      <thead><tr><th scope="col">Template</th><th scope="col">Images</th><th scope="col">Limits</th><th scope="col">Runs on workers labeled</th><th scope="col">Golden snapshot</th><th scope="col" class="num">Tags</th></tr></thead>
+      <tbody id="templates"></tbody>
+    </table></div>
+  </section>
+
+  <div class="grid2">
+    <section aria-labelledby="h-pools">
+      <h2 id="h-pools">Worker pools</h2>
+      <p class="section-error" id="err-pools" hidden></p>
+      <div class="scroll"><table>
+        <thead><tr><th scope="col">Pool</th><th scope="col" class="num">Ready</th><th scope="col">Sandbox classes</th><th scope="col">Pod resources</th></tr></thead>
+        <tbody id="pools"></tbody>
+      </table></div>
+    </section>
+    <section aria-labelledby="h-sandbox">
+      <h2 id="h-sandbox">Sandbox configs</h2>
+      <p class="section-error" id="err-sandbox" hidden></p>
+      <div class="scroll"><table>
+        <thead><tr><th scope="col">Config</th><th scope="col">Class</th><th scope="col">Versions</th></tr></thead>
+        <tbody id="sandbox"></tbody>
+      </table></div>
+    </section>
+  </div>
+
+  <section aria-labelledby="h-pods">
+    <h2 id="h-pods">Control plane</h2>
+    <p class="section-error" id="err-pods" hidden></p>
+    <div class="scroll"><table>
+      <thead><tr><th scope="col">Component</th><th scope="col">Pod</th><th scope="col">Status</th><th scope="col" class="num">Restarts</th><th scope="col">Node</th><th scope="col">Age</th></tr></thead>
+      <tbody id="pods"></tbody>
+    </table></div>
+  </section>
+
+  <footer id="footer"></footer>
+</div>
+
+<dialog id="dlg" aria-labelledby="dlg-title">
+  <div class="dlg-head">
+    <h3 id="dlg-title"></h3>
+    <button class="close" type="button" id="dlg-close">Close</button>
+  </div>
+  <div class="dlg-body" id="dlg-body"></div>
+</dialog>
+
+<script>
+"use strict";
+const POLL_MS = 5000;
+let state = null;
+let lastOK = 0;
+let failure = "";
+const seen = new Map(); // actor key -> "state/version", to mark actors that changed since the last poll
+
+const $ = (id) => document.getElementById(id);
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const n = (v) => Number(v ?? 0); // protojson sends int64 as strings
+
+// Node names look like substrate-worker-lab02-z7549-9z7kv; the Proxmox host is the useful part.
+const shortNode = (name) => (/-(lab\d+)-/.exec(name || "") || [])[1] || name || "";
+const shortId = (id) => (id || "").slice(0, 8);
+
+function age(ts) {
+  if (!ts) return "";
+  const s = Math.max(0, (Date.now() - new Date(ts).getTime()) / 1000);
+  if (s < 60) return Math.floor(s) + "s";
+  if (s < 3600) return Math.floor(s / 60) + "m";
+  if (s < 86400) return Math.floor(s / 3600) + "h " + Math.floor((s % 3600) / 60) + "m";
+  return Math.floor(s / 86400) + "d " + Math.floor((s % 86400) / 3600) + "h";
+}
+function bytes(v) {
+  const b = n(v);
+  if (b >= 2 ** 30) return +(b / 2 ** 30).toFixed(2) + " GiB";
+  if (b >= 2 ** 20) return Math.round(b / 2 ** 20) + " MiB";
+  if (b >= 2 ** 10) return Math.round(b / 2 ** 10) + " KiB";
+  return b + " B";
+}
+const cores = (m) => String(+(n(m) / 1000).toFixed(2)); // millicores as cores: 250 -> 0.25
+const cpu = (m) => (n(m) % 1000 === 0 && n(m) > 0 ? n(m) / 1000 + " CPU" : n(m) + "m CPU");
+
+const ACTOR_STATES = {
+  ACTOR_STATE_RUNNING: ["good", "Running"],
+  ACTOR_STATE_RESUMING: ["warning", "Resuming"],
+  ACTOR_STATE_SUSPENDING: ["warning", "Suspending"],
+  ACTOR_STATE_REVERTING: ["warning", "Reverting"],
+  ACTOR_STATE_SUSPENDED: ["idle", "Suspended"],
+  ACTOR_STATE_DELETING: ["serious", "Deleting"],
+  ACTOR_STATE_CRASHED: ["critical", "Crashed"],
+};
+const WORKER_STATES = {
+  WORKER_STATE_ACTIVE: ["good", "Active"],
+  WORKER_STATE_DRAINING: ["warning", "Draining"],
+  WORKER_STATE_UNAVAILABLE: ["critical", "Unavailable"],
+};
+function badge(map, s) {
+  const [cls, label] = map[s] || ["idle", (s || "Unknown").replace(/^[A-Z]+_STATE_/, "").toLowerCase()];
+  return `<span class="st ${cls}">${esc(label)}</span>`;
+}
+const actorKey = (a) => `${a.metadata?.atespace}/${a.metadata?.name}`;
+
+function meter(label, used, cap, fmt, unit = "") {
+  const u = n(used), c = n(cap);
+  if (!c) return `<span class="label">${label}</span><span class="muted">not reported</span><span></span>`;
+  const pct = Math.min(100, (u / c) * 100);
+  const cls = pct >= 95 ? "full" : pct >= 75 ? "high" : "";
+  const text = `${fmt(u)} of ${fmt(c)}${unit}`;
+  return `<span class="label">${label}</span>
+    <span class="meter ${cls}" role="img" aria-label="${esc(label)}: ${esc(text)} allocated (${Math.round(pct)}%)"><span style="width:${pct.toFixed(1)}%"></span></span>
+    <span class="num">${esc(text)}</span>`;
+}
+
+function setError(id, ...sections) {
+  const msgs = sections.map((s) => state.errors?.[s] && `${s}: ${state.errors[s]}`).filter(Boolean);
+  const el = $(id);
+  el.hidden = msgs.length === 0;
+  el.textContent = msgs.length ? "Couldn't read " + msgs.join("; ") : "";
+}
+
+function render() {
+  if (!state) return;
+  const actors = state.actors || [], workers = state.workers || [], nodes = state.nodes || [];
+  $("cluster").textContent = state.cluster || "";
+  document.title = `Agent Substrate: ${state.cluster || ""}`;
+
+  // Summary sentence.
+  const count = (s) => actors.filter((a) => a.status?.state === s).length;
+  const running = count("ACTOR_STATE_RUNNING"), suspended = count("ACTOR_STATE_SUSPENDED"), crashed = count("ACTOR_STATE_CRASHED");
+  const moving = actors.length - running - suspended - crashed;
+  const activeWorkers = workers.filter((w) => w.status?.state === "WORKER_STATE_ACTIVE").length;
+  const plural = (k, one, many = one + "s") => `${k} ${k === 1 ? one : many}`;
+  let sum = `<strong>${plural(running, "actor")} running</strong> in ${plural((state.atespaces || []).length, "atespace")}, on ${plural(activeWorkers, "active worker")} across ${plural(nodes.length, "node")}.`;
+  const extra = [];
+  if (suspended) extra.push(`${suspended} suspended`);
+  if (moving) extra.push(`${moving} changing state`);
+  if (crashed) extra.push(`<strong>${crashed} crashed</strong>`);
+  if (workers.length > activeWorkers) extra.push(`${plural(workers.length - activeWorkers, "worker")} not active`);
+  if (extra.length) sum += " " + extra.join(", ").replace(/^./, (c) => c.toUpperCase()) + ".";
+  if (!actors.length && !state.errors?.actors) sum = `No actors yet. ${plural(activeWorkers, "active worker")} ${activeWorkers === 1 ? "is" : "are"} waiting across ${plural(nodes.length, "node")}; create one with <span class="mono">kubectl ate create actor</span>.`;
+  $("summary").innerHTML = sum;
+
+  renderMap(actors, workers, nodes);
+  renderActors(actors);
+  renderTemplates();
+  renderPools();
+  renderSandbox();
+  renderPods();
+
+  const links = Object.entries(state.links || {}).map(([k, v]) => `<a href="${esc(v)}" target="_blank" rel="noopener">${esc(k)}</a>`).join("&ensp;");
+  $("links").innerHTML = links;
+  $("footer").innerHTML = `Read-only. Calling ate-api-server as <span class="mono">${esc(state.principal)}</span>; refreshes every ${POLL_MS / 1000} seconds.`;
+
+  for (const a of actors) seen.set(actorKey(a), `${a.status?.state}/${a.metadata?.version}`);
+}
+
+function renderMap(actors, workers, nodes) {
+  setError("err-placement", "workers", "nodes");
+  const byWorker = new Map();
+  const unplaced = [];
+  for (const a of actors) {
+    const w = a.status?.workerAssignment?.worker?.name;
+    if (w) { (byWorker.get(w) || byWorker.set(w, []).get(w)).push(a); } else unplaced.push(a);
+  }
+  // Lanes: every node, plus any node a worker names that the node list lacks.
+  const lanes = nodes.map((nd) => ({ name: nd.name, node: nd, workers: [] }));
+  const laneOf = new Map(lanes.map((l) => [l.name, l]));
+  for (const w of workers) {
+    let lane = laneOf.get(w.nodeName);
+    if (!lane) { lane = { name: w.nodeName || "unknown node", workers: [] }; lanes.push(lane); laneOf.set(lane.name, lane); }
+    lane.workers.push(w);
+  }
+  // An actor whose worker the list lacks (just deleted, say) still shows, in the unplaced lane.
+  const known = new Set(workers.map((w) => w.metadata?.name));
+  for (const [w, list] of byWorker) if (!known.has(w)) unplaced.push(...list);
+
+  let html = lanes.map((l) => {
+    const meta = l.node ? `${l.node.ready ? "" : '<span class="st critical">Not ready</span> '}${esc(l.node.internalIP)}` : "";
+    const ws = l.workers.length ? l.workers.map((w) => workerBlock(w, byWorker.get(w.metadata?.name) || [])).join("")
+      : `<div class="lane-empty">No Substrate workers on this node.</div>`;
+    return `<div class="lane"><div class="lane-head"><span class="node" title="${esc(l.name)}">${esc(shortNode(l.name))}</span><span class="meta">${meta}</span></div>${ws}</div>`;
+  }).join("");
+  if (unplaced.length) {
+    html += `<div class="lane unplaced"><div class="lane-head"><span class="node">Not on a worker</span><span class="meta">${unplaced.length}</span></div>
+      <div class="actors">${unplaced.map(actorChip).join("")}</div></div>`;
+  }
+  $("map").innerHTML = html || `<div class="lane-empty">No nodes or workers reported.</div>`;
+}
+
+function workerBlock(w, hosted) {
+  const st = w.status || {}, cap = st.capacity || {}, alloc = st.allocated || {};
+  const name = w.metadata?.name || "";
+  return `<div class="worker">
+    <button class="worker-head" type="button" data-worker="${esc(name)}" aria-label="Worker ${esc(name)} details">
+      <span><span class="pool">${esc(w.workerPool || "worker")}</span> <span class="id mono">${esc(shortId(name))}</span></span>
+      ${badge(WORKER_STATES, st.state)}
+    </button>
+    <div class="meters">
+      ${meter("CPU", alloc.cpuMillicores, cap.cpuMillicores, cores, " CPU")}
+      ${meter("Memory", alloc.memoryBytes, cap.memoryBytes, bytes)}
+    </div>
+    <div class="slots num">${n(alloc.actors)} of ${n(cap.actors)} actor slots used</div>
+    ${hosted.length ? `<div class="actors">${hosted.map(actorChip).join("")}</div>` : ""}
+  </div>`;
+}
+
+function actorChip(a) {
+  const key = actorKey(a);
+  const prev = seen.get(key);
+  const changed = prev !== undefined && prev !== `${a.status?.state}/${a.metadata?.version}`;
+  return `<button class="actor${changed ? " changed" : ""}" type="button" data-actor="${esc(key)}">
+    <span class="name">${esc(a.metadata?.name)}</span>
+    <span class="state">${badge(ACTOR_STATES, a.status?.state)}<span class="ver num">v${esc(a.metadata?.version)}</span></span>
+    <span class="space">${esc(a.metadata?.atespace)}</span>
+  </button>`;
+}
+
+function rows(id, items, colspan, emptyText, rowFn) {
+  $(id).innerHTML = items.length ? items.map(rowFn).join("") : `<tr><td class="empty" colspan="${colspan}">${emptyText}</td></tr>`;
+}
+
+function renderActors(actors) {
+  setError("err-actors", "actors", "atespaces");
+  const sorted = [...actors].sort((a, b) => actorKey(a).localeCompare(actorKey(b)));
+  rows("actors", sorted, 9, "No actors in any atespace.", (a) => {
+    const wa = a.status?.workerAssignment || {};
+    const tpl = a.actorTemplate ? `${a.actorTemplate.atespace}/${a.actorTemplate.name}` : "";
+    const crash = a.status?.crash?.message ? `<span class="sub">${esc(a.status.crash.message)}</span>` : "";
+    return `<tr>
+      <td><button class="link" type="button" data-actor="${esc(actorKey(a))}">${esc(a.metadata?.name)}</button><span class="sub">${esc(a.metadata?.atespace)}</span></td>
+      <td>${badge(ACTOR_STATES, a.status?.state)}${crash}</td>
+      <td>${esc(tpl)}</td>
+      <td>${wa.workerPod ? esc(wa.workerNamespace + "/" + wa.workerPod) : '<span class="muted">none</span>'}</td>
+      <td>${esc(shortNode(wa.nodeName))}</td>
+      <td class="mono">${esc((wa.workerPodIps || []).join(", "))}</td>
+      <td class="num">${esc(a.metadata?.version)}</td>
+      <td class="num">${(a.status?.snapshots || []).length}</td>
+      <td class="num">${age(a.metadata?.createTime)}</td>
+    </tr>`;
+  });
+}
+
+function renderTemplates() {
+  setError("err-templates", "templates", "tags");
+  const tags = state.tags || [];
+  const templates = [...(state.templates || [])].sort((a, b) => `${a.metadata?.atespace}/${a.metadata?.name}`.localeCompare(`${b.metadata?.atespace}/${b.metadata?.name}`));
+  rows("templates", templates, 6, "No actor templates.", (t) => {
+    const images = (t.containers || []).map((c) => {
+      const [ref, digest] = String(c.image || "").split("@");
+      return `<div>${esc(ref)}${digest ? ` <span class="mono muted" title="${esc(digest)}">@${esc(digest.slice(0, 19))}</span>` : ""}</div>`;
+    }).join("");
+    const lim = t.resources?.limits || {};
+    const sel = Object.entries(t.workerSelector?.matchLabels || {}).map(([k, v]) => `<span class="mono">${esc(k)}=${esc(v)}</span>`).join("<br>") || '<span class="muted">any</span>';
+    const g = t.status?.goldenSnapshotStatus || {};
+    const mode = t.snapshotConfig?.goldenSnapshotConfig?.mode;
+    let golden = '<span class="muted">off</span>';
+    if (g.errorMessage) golden = `<span class="st critical">Failed</span><span class="sub">${esc(g.errorMessage)}</span>`;
+    else if (g.snapshotTime) golden = `<span class="st good">Ready</span><span class="sub">taken ${age(g.snapshotTime)} ago</span>`;
+    else if (mode === "GOLDEN_SNAPSHOT_MODE_ENABLED") golden = `<span class="st warning">Building</span>`;
+    const tagCount = tags.filter((x) => x.metadata?.atespace === t.metadata?.atespace && x.status?.actorTemplateUid === t.metadata?.uid).length;
+    return `<tr>
+      <td>${esc(t.metadata?.name)}<span class="sub">${esc(t.metadata?.atespace)}</span></td>
+      <td>${images || '<span class="muted">none</span>'}</td>
+      <td class="num">${lim.cpuMillicores ? esc(cpu(lim.cpuMillicores)) + "<br>" + esc(bytes(lim.memoryBytes)) : '<span class="muted">none</span>'}</td>
+      <td>${sel}</td>
+      <td>${golden}</td>
+      <td class="num">${tagCount}</td>
+    </tr>`;
+  });
+}
+
+function renderPools() {
+  setError("err-pools", "workerPools");
+  rows("pools", state.workerPools || [], 4, "No WorkerPools.", (p) => {
+    const spec = p.spec || {}, st = p.status || {};
+    const ready = n(st.readyReplicas), want = n(spec.replicas);
+    const classes = (st.sandboxClasses || spec.sandboxClasses || []).map((c) => {
+      const ok = (c.conditions || []).find((x) => x.type === "Resolved");
+      const s = !ok ? "" : ok.status === "True" ? `<span class="st good">${esc(c.configRef?.name || "resolved")}</span>` : `<span class="st critical">${esc(ok.message || ok.reason)}</span>`;
+      return `<div>${esc(c.name)} ${s}</div>`;
+    }).join("");
+    const r = spec.template?.resources || {};
+    const res = r.requests ? `requests ${esc(r.requests.cpu)} CPU, ${esc(r.requests.memory)}` + (r.limits ? `<span class="sub">limits ${esc(r.limits.cpu)} CPU, ${esc(r.limits.memory)}</span>` : "") : '<span class="muted">default</span>';
+    return `<tr>
+      <td>${esc(p.metadata?.name)}<span class="sub">${esc(p.metadata?.namespace)}</span></td>
+      <td class="num"><span class="st ${ready >= want ? "good" : "warning"}">${ready} of ${want}</span></td>
+      <td>${classes}</td>
+      <td>${res}</td>
+    </tr>`;
+  });
+}
+
+function renderSandbox() {
+  setError("err-sandbox", "sandboxConfigs");
+  rows("sandbox", state.sandboxConfigs || [], 3, "No SandboxConfigs.", (c) => {
+    const spec = c.spec || {};
+    const isDefault = c.metadata?.annotations?.["sandboxconfig.ate.dev/is-class-default"] === "true";
+    const versions = [...(spec.versions || [])].reverse().map((v) => {
+      const cls = v.state === "Enabled" ? "good" : "idle";
+      const isDef = v.name === spec.defaultVersion ? " (default)" : "";
+      const url = Object.values(v.assets?.amd64 || {})[0]?.url || "";
+      const rel = (/release\/([^/]+)\//.exec(url) || [])[1];
+      return `<div><span class="st ${cls}">${esc(v.name)}${isDef}</span>${rel ? ` <span class="muted">release ${esc(rel)}</span>` : ""}</div>`;
+    }).join("");
+    return `<tr>
+      <td>${esc(c.metadata?.name)}${isDefault ? '<span class="sub">class default</span>' : ""}</td>
+      <td>${esc(spec.sandboxClass)}</td>
+      <td>${versions}</td>
+    </tr>`;
+  });
+}
+
+function renderPods() {
+  setError("err-pods", "pods");
+  const pods = [...(state.pods || [])].sort((a, b) => (a.app || a.name).localeCompare(b.app || b.name) || a.name.localeCompare(b.name));
+  rows("pods", pods, 6, "No pods found.", (p) => {
+    const done = p.phase === "Succeeded";
+    const healthy = p.phase === "Running" && p.ready === p.total;
+    const st = done ? `<span class="st idle">Completed</span>` : healthy ? `<span class="st good">Ready ${p.ready}/${p.total}</span>` : `<span class="st ${p.phase === "Failed" ? "critical" : "warning"}">${esc(p.phase)} ${p.ready}/${p.total}</span>`;
+    return `<tr>
+      <td>${esc(p.app || "—")}<span class="sub">${esc(p.namespace)}</span></td>
+      <td class="mono">${esc(p.name)}</td>
+      <td>${st}</td>
+      <td class="num">${p.restarts}</td>
+      <td>${esc(shortNode(p.node))}</td>
+      <td class="num">${age(p.created)}</td>
+    </tr>`;
+  });
+}
+
+// Details.
+function kv(pairs) {
+  return `<dl class="kv">${pairs.filter(([, v]) => v !== undefined && v !== "").map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join("")}</dl>`;
+}
+const ts = (t) => (t ? `${esc(new Date(t).toLocaleString())} <span class="muted">(${age(t)} ago)</span>` : "");
+function runtime(rt) {
+  if (!rt) return "";
+  const attrs = Object.fromEntries((rt.version?.attributes || []).map((x) => [x.key, x.value]));
+  return `${esc(rt.sandboxClass || "")}${attrs.architecture ? ", " + esc(attrs.architecture) : ""}${attrs.sandbox_bundle_hash ? ` <span class="mono muted">${esc(attrs.sandbox_bundle_hash.slice(0, 19))}</span>` : ""}`;
+}
+function openDialog(title, html, raw) {
+  $("dlg-title").textContent = title;
+  $("dlg-body").innerHTML = html + `<details><summary>Raw ${esc(title.split(" ")[0].toLowerCase())} from ate-api-server</summary><pre>${esc(JSON.stringify(raw, null, 2))}</pre></details>`;
+  const d = $("dlg");
+  if (!d.open) d.showModal();
+}
+function showActor(key) {
+  const a = (state.actors || []).find((x) => actorKey(x) === key);
+  if (!a) return;
+  const m = a.metadata || {}, st = a.status || {}, wa = st.workerAssignment || {};
+  let html = kv([
+    ["State", badge(ACTOR_STATES, st.state)],
+    ["Atespace", esc(m.atespace)],
+    ["Template", a.actorTemplate ? esc(`${a.actorTemplate.atespace}/${a.actorTemplate.name}`) : ""],
+    ["From tag", a.sourceTag ? esc(`${a.sourceTag.atespace}/${a.sourceTag.name}`) : ""],
+    ["Version", `<span class="num">${esc(m.version)}</span> <span class="muted">(rises on every resume, suspend and checkpoint)</span>`],
+    ["Created", ts(m.createTime)],
+    ["Updated", ts(m.updateTime)],
+    ["UID", `<span class="mono">${esc(m.uid)}</span>`],
+  ]);
+  if (st.crash?.message) html += `<h4>Last crash</h4>` + kv([["Message", esc(st.crash.message)], ["When", ts(st.crash.crashTime)]]);
+  html += `<h4>Placement</h4>` + (wa.workerPod ? kv([
+    ["Worker", `<button class="link" type="button" data-worker="${esc(wa.worker?.name)}"><span class="mono">${esc(wa.worker?.name)}</span></button>`],
+    ["Worker pod", esc(`${wa.workerNamespace}/${wa.workerPod}`)],
+    ["Pool", esc(wa.workerPool)],
+    ["Node", esc(wa.nodeName)],
+    ["Pod IPs", `<span class="mono">${esc((wa.workerPodIps || []).join(", "))}</span>`],
+    ["Sandbox", runtime(wa.sandboxRuntime)],
+    ["Worker epoch", esc(wa.workerEpoch)],
+  ]) : `<p class="muted">Not on a worker. A suspended actor is resumed onto one when a request reaches it.</p>`);
+  const snaps = st.snapshots || [];
+  html += `<h4>Snapshots (${snaps.length})</h4>` + (snaps.length ? `<div class="scroll"><table><thead><tr><th scope="col" class="num">Generation</th><th scope="col">Owner</th><th scope="col">Fidelity</th><th scope="col">Stored</th></tr></thead><tbody>` +
+    [...snaps].sort((x, y) => n(y.generation) - n(x.generation)).map((s) => {
+      const ds = (s.durableSnapshot?.state || "").replace("SNAPSHOT_STORAGE_STATE_", "").toLowerCase();
+      return `<tr><td class="num">${esc(s.generation)}</td><td>${esc((s.owner || "").replace("SNAPSHOT_OWNER_", "").toLowerCase())}</td><td>${esc((s.fidelity || "").replace("SNAPSHOT_FIDELITY_", "").toLowerCase())}</td><td><span class="st ${ds === "completed" ? "good" : "warning"}">${esc(ds || "local only")}</span></td></tr>`;
+    }).join("") + `</tbody></table></div>` : `<p class="muted">None.</p>`);
+  openDialog(`Actor ${m.name}`, html, a);
+}
+function showWorker(name) {
+  const w = (state.workers || []).find((x) => x.metadata?.name === name);
+  if (!w) return;
+  const st = w.status || {}, cap = st.capacity || {}, alloc = st.allocated || {};
+  const hosted = (state.actors || []).filter((a) => a.status?.workerAssignment?.worker?.name === name);
+  let html = kv([
+    ["State", badge(WORKER_STATES, st.state)],
+    ["Pool", esc(w.workerPool)],
+    ["Pod", esc(`${w.workerNamespace}/${w.workerPod}`)],
+    ["Node", esc(w.nodeName)],
+    ["Pod IPs", `<span class="mono">${esc((st.ips || []).join(", "))}</span>`],
+    ["Labels", Object.entries(w.labels || {}).map(([k, v]) => `<span class="mono">${esc(k)}=${esc(v)}</span>`).join(", ")],
+    ["Sandbox classes", (st.sandboxClasses || []).map((c) => runtime({ sandboxClass: c.sandboxClass, version: c.defaultRuntime?.version })).join("<br>")],
+    ["Epoch", `issued ${esc(st.issuedEpoch)}, registered ${esc(st.registeredEpoch)}, observed ${esc(st.observedEpoch)}`],
+    ["SPIFFE ID", `<span class="mono">${esc(w.workerSpiffeId)}</span>`],
+    ["Created", ts(w.metadata?.createTime)],
+  ]);
+  html += `<h4>Allocated</h4><div class="meters">${meter("CPU", alloc.cpuMillicores, cap.cpuMillicores, cores, " CPU")}${meter("Memory", alloc.memoryBytes, cap.memoryBytes, bytes)}${meter("Actors", alloc.actors, cap.actors, (x) => x)}</div>`;
+  html += `<h4>Actors (${hosted.length})</h4>` + (hosted.length ? `<div class="actors">${hosted.map(actorChip).join("")}</div>` : `<p class="muted">None.</p>`);
+  openDialog(`Worker ${shortId(name)}`, html, w);
+}
+
+document.addEventListener("click", (e) => {
+  const a = e.target.closest("[data-actor]");
+  if (a) return showActor(a.dataset.actor);
+  const w = e.target.closest("[data-worker]");
+  if (w) return showWorker(w.dataset.worker);
+});
+$("dlg-close").addEventListener("click", () => $("dlg").close());
+$("dlg").addEventListener("click", (e) => { if (e.target === $("dlg")) $("dlg").close(); });
+
+// Polling.
+function tick() {
+  const live = $("live");
+  if (!lastOK) { $("updated").textContent = failure ? "Not connected" : "Loading"; live.classList.toggle("stale", !!failure); }
+  else {
+    const s = Math.floor((Date.now() - lastOK) / 1000);
+    $("updated").textContent = s < 2 ? "Live, updated just now" : `Live, updated ${s}s ago`;
+    live.classList.toggle("stale", s > (POLL_MS / 1000) * 3);
+  }
+  const b = $("banner");
+  b.hidden = !failure;
+  b.textContent = failure ? `Can't reach the dashboard server: ${failure}. Retrying every ${POLL_MS / 1000} seconds; the page shows the last data it got.` : "";
+}
+async function poll() {
+  if (!document.hidden) {
+    try {
+      const r = await fetch("api/state", { cache: "no-store" });
+      if (!r.ok) throw new Error(`HTTP ${r.status} ${(await r.text()).trim()}`);
+      state = await r.json();
+      lastOK = Date.now();
+      failure = "";
+      render();
+    } catch (err) {
+      failure = err.message || String(err);
+    }
+  }
+  tick();
+  setTimeout(poll, POLL_MS);
+}
+setInterval(tick, 1000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) tick(); });
+poll();
+</script>
+</body>
+</html>

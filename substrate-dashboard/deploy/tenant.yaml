@@ -1,0 +1,145 @@
+# substrate-dashboard in the substrate tenant. The tenant has no GitOps, so apply this by hand:
+#   kubectl --kubeconfig ~/.kube/substrate apply -f substrate-dashboard/deploy/tenant.yaml
+#
+# Its Substrate identity, system:serviceaccount:substrate-dashboard:substrate-dashboard, needs the
+# global viewer role in Substrate's global access policy, which lives in Substrate's Postgres, not
+# here (see ../README.md). The LAN Gateway reaches it on the pinned LoadBalancer IP 10.100.2.202
+# (lan/substrate-routes.yaml), as https://dashboard.substrate.hbanglab.com.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: substrate-dashboard
+  labels:
+    # The install's NetworkPolicy admits calls to ate-api-server only from namespaces with this label.
+    ate.dev/api-access: "true"
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: substrate-dashboard
+  namespace: substrate-dashboard
+---
+# What the page reads from the Kubernetes API: the CA that verifies ate-api-server, nodes, and
+# Substrate's CRDs. List only.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: substrate-dashboard
+rules:
+  - apiGroups: [certificates.k8s.io]
+    resources: [clustertrustbundles]
+    verbs: [list]
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [list]
+  - apiGroups: [ate.dev]
+    resources: [workerpools, sandboxconfigs]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: substrate-dashboard
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: substrate-dashboard}
+subjects:
+  - {kind: ServiceAccount, name: substrate-dashboard, namespace: substrate-dashboard}
+---
+# The control-plane pods the page lists, in the two namespaces passed as --pod-namespaces.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: substrate-dashboard-pods
+  namespace: ate-system
+rules:
+  - {apiGroups: [""], resources: [pods], verbs: [list]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: substrate-dashboard-pods
+  namespace: ate-system
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: substrate-dashboard-pods}
+subjects:
+  - {kind: ServiceAccount, name: substrate-dashboard, namespace: substrate-dashboard}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: substrate-dashboard-pods
+  namespace: podcertificate-controller-system
+rules:
+  - {apiGroups: [""], resources: [pods], verbs: [list]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: substrate-dashboard-pods
+  namespace: podcertificate-controller-system
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: substrate-dashboard-pods}
+subjects:
+  - {kind: ServiceAccount, name: substrate-dashboard, namespace: substrate-dashboard}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: substrate-dashboard
+  namespace: substrate-dashboard
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: substrate-dashboard}
+  template:
+    metadata:
+      labels: {app: substrate-dashboard}
+    spec:
+      serviceAccountName: substrate-dashboard
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: dashboard
+          image: docker.io/banghsk99/substrate-dashboard:v0.1.0@sha256:711f31c171319637fa011596cc5dd18e8e67146a7b21384abb285c431a4ffabb
+          args:
+            - --listen=:8095
+            # The api Service is headless: DNS returns every replica and the client round-robins.
+            - --endpoint=api.ate-system.svc.cluster.local:443
+            - --token-file=/var/run/secrets/ateapi/token
+          ports:
+            - {name: http, containerPort: 8095}
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 20
+          resources:
+            requests: {cpu: 20m, memory: 48Mi}
+            limits: {memory: 192Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: ateapi-token, mountPath: /var/run/secrets/ateapi, readOnly: true}
+      volumes:
+        # A token for ate-api-server only (its kubernetes JWT provider accepts this audience);
+        # the kubelet rotates it and the dashboard rereads it on every call.
+        - name: ateapi-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: api.ate-system.svc
+                  expirationSeconds: 3600
+                  path: token
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: substrate-dashboard-lb
+  namespace: substrate-dashboard
+  annotations:
+    lbipam.cilium.io/ips: 10.100.2.202
+spec:
+  type: LoadBalancer
+  selector: {app: substrate-dashboard}
+  ports:
+    - {name: http, port: 8095, targetPort: http}
