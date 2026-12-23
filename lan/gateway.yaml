@@ -8,7 +8,7 @@
 # hostname under hbanglab.com and parentRef lan/lan, sectionName https. ExternalDNS publishes
 # the name. Routes so far: monitoring/extras/lan-routes.yaml (Grafana, Prometheus,
 # Alertmanager), lan/caas-route.yaml (the caas UI) and lan/substrate-routes.yaml (the substrate
-# tenant's Prometheus and Jaeger).
+# tenant's Prometheus, Jaeger and dashboard).
 #
 # LAN only: nothing forwards to it from the internet (that's the edge Gateway, ../edge).
 apiVersion: v1

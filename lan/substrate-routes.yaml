@@ -1,12 +1,13 @@
-# The substrate tenant's Prometheus and Jaeger UIs on the LAN Gateway (gateway.yaml), at
-# https://{prometheus,jaeger}.substrate.hbanglab.com. LAN only. Names under substrate.hbanglab.com
+# The substrate tenant's Prometheus, Jaeger and dashboard UIs on the LAN Gateway (gateway.yaml), at
+# https://{prometheus,jaeger,dashboard}.substrate.hbanglab.com. LAN only. Names under substrate.hbanglab.com
 # are covered by the *.substrate.hbanglab.com name on the Gateway's certificate; ExternalDNS
 # publishes each route's hostname (UniFi can't hold a wildcard record).
 #
 # The backends live in the tenant, so each is a selectorless Service plus an EndpointSlice holding
 # the tenant LoadBalancer IP (the pattern caas's edge controller uses). Those IPs are pinned in the
-# tenant by Services otel-system/prometheus-lb (10.100.2.200) and otel-system/jaeger-lb
-# (10.100.2.201), applied there by hand (the tenant has no GitOps). Delete this file with the tenant.
+# tenant by Services otel-system/prometheus-lb (10.100.2.200), otel-system/jaeger-lb (10.100.2.201)
+# and substrate-dashboard/substrate-dashboard-lb (10.100.2.202, ../substrate-dashboard/deploy), applied
+# there by hand (the tenant has no GitOps). Delete this file with the tenant.
 #
 # Argo CD does NOT apply the EndpointSlices: its default resource.exclusions skip that kind (kept on
 # purpose, see argocd/values.yaml), so it syncs the rest and reports Synced. Apply them by hand:
@@ -86,3 +87,42 @@ spec:
     - backendRefs:
         - name: substrate-jaeger
           port: 16686
+---
+# The read-only Agent Substrate dashboard (../substrate-dashboard). No login, like the caas UI,
+# but it holds only Substrate's global viewer role, so a visitor can't change anything.
+apiVersion: v1
+kind: Service
+metadata:
+  name: substrate-dashboard
+  namespace: lan
+spec:
+  ports:
+    - {name: http, port: 8095, targetPort: 8095, protocol: TCP}
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata:
+  name: substrate-dashboard
+  namespace: lan
+  labels:
+    kubernetes.io/service-name: substrate-dashboard
+    endpointslice.kubernetes.io/managed-by: homelab.hbanglab.com
+addressType: IPv4
+ports:
+  - {name: http, port: 8095, protocol: TCP}
+endpoints:
+  - addresses: ["10.100.2.202"]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: substrate-dashboard
+  namespace: lan
+spec:
+  parentRefs:
+    - {group: gateway.networking.k8s.io, kind: Gateway, namespace: lan, name: lan, sectionName: https}
+  hostnames: [dashboard.substrate.hbanglab.com]
+  rules:
+    - backendRefs:
+        - name: substrate-dashboard
+          port: 8095
