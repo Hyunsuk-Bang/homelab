@@ -248,6 +248,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /clusters/{ns}/{name}/scale", s.handleScale)
 	mux.HandleFunc("POST /clusters/{ns}/{name}/delete", s.handleDelete)
 	mux.HandleFunc("GET /clusters/{ns}/{name}/kubeconfig", s.handleKubeconfig)
+	mux.HandleFunc("GET /api/clusters", s.handleAPIClusters)
 	return mux
 }
 

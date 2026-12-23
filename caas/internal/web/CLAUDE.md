@@ -7,7 +7,9 @@ Uses a direct (uncached) client.
 `web.go` — routes (Go 1.22 `ServeMux` patterns): `GET /` (list + launch form),
 `POST /clusters` (create), `GET /clusters/{ns}/{name}` (detail),
 `POST .../scale` (change worker count), `POST .../delete`,
-`GET .../kubeconfig` (reads the Secret from the cluster's `status.namespace`).
+`GET .../kubeconfig` (reads the Secret from the cluster's `status.namespace`), and
+`GET /api/clusters` (`api.go`: the list as JSON for tools such as `hl`, the cluster switcher in
+`../hl`; status only, plus each kubeconfig's download path once the cluster has a namespace).
 Unmatched paths and errors render the styled `error.html` (with a "back to clusters"
 button); k8s NotFound → 404. `templates/*.html` are server-rendered via `html/template`
 (`go:embed`). `layout.html` holds the shared `head` (fonts, colour tokens incl. dark mode,
