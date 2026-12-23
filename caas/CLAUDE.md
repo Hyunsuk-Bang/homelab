@@ -1,6 +1,6 @@
 # caas
 
-Self-service Kubernetes cluster-as-a-service. A k3s **management cluster** runs Kamaji
+Self-service Kubernetes cluster-as-a-service. A kubespray **management cluster** runs Kamaji
 (hosted control planes) + Cluster API; each tenant cluster's **workers are Proxmox VMs**.
 A single Go operator (controller-runtime) + embedded web UI launches/lists/deletes clusters.
 
@@ -34,7 +34,8 @@ KamajiControlPlane's `spec.network`. `controlPlaneEndpoint` stays the IP.
 - `pkg/proxmox/`, `pkg/unifi/` — API clients in capi-pve's style; all Proxmox/UniFi calls go
   through them (see `pkg/CLAUDE.md`)
 - `cmd/` — entrypoint + wiring
-- `config/deploy/caas.yaml` — self-contained in-cluster deployment
+- `charts/caas/` — the Helm chart the homelab deploys through Argo CD (`argocd/apps/caas.yaml`);
+  `config/deploy/caas.yaml` is the older self-contained manifest, kept for reference
 
 ## Build & deploy
 `make build` / `make manifests` / `make test`. Releases go through CI
@@ -50,6 +51,10 @@ them by tag. A daily CronJob (`image-builder` namespace, `ansible/image-builder/
 the newest patch of the newest 2 Kubernetes minors built — see `ansible/image-builder/README.md`.
 
 ## Key facts
-- Runs against the homelab via `ssh -i ~/.ssh/ansible hbang@192.168.20.3` (k3s0).
+- Management cluster: kubespray, mgmt01–03 (192.168.10.20–22), API at the kube-vip address
+  192.168.10.25:6443 (`ansible/kubespray/`). Kubeconfig:
+  `ansible/kubespray/inventory/mgmt/artifacts/admin.conf` (git-ignored), or `hl path mgmt`
+  (`../hl`). It replaced a k3s cluster; the k3s nodes (192.168.20.3–5,
+  `ssh hbang@192.168.20.3`) are gone, so don't use them.
 - "Kamaji" = the upstream hosted-control-plane provider; not part of this project's name.
 - Detailed history & fixes in `_docs/` (esp. `TROUBLESHOOTING-initial-cluster.md`).

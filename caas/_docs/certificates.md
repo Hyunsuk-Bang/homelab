@@ -4,6 +4,10 @@ Everything below was read from the live `konn` cluster on 2026-11-14 (Kamaji con
 the k3s management cluster, one Proxmox worker, Konnectivity on). Names, subjects and dates are
 real. Only public certificate data was inspected; private keys stay in their Secrets.
 
+> **Since then** the k3s management cluster was replaced by kubespray (mgmt01–03) and `konn` is
+> gone. The tenant chain is Kamaji's and unchanged; where a command below says
+> `sudo k3s kubectl`, use `kubectl` with the management kubeconfig (`hl path mgmt`).
+
 ---
 
 ## 1. The mental model: four roots of trust

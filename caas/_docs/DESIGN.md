@@ -1,7 +1,7 @@
 # Kamaji-CaaS — Design Document
 
 Self-service, multi-tenant Kubernetes-cluster platform.
-A k3s **management cluster** runs Kamaji (hosted control planes) + Cluster API; each
+A kubespray **management cluster** runs Kamaji (hosted control planes) + Cluster API; each
 tenant cluster's **worker nodes** are VMs provisioned on Proxmox. A small Go operator +
 web UI lets a user "launch a cluster" with one click. Tenant clusters are
 network-isolated from each other by a unique VLAN per cluster (isolation enforced on the
@@ -34,7 +34,7 @@ generalizes is proven working (see Appendix A).
 ## 2. Architecture
 
 ```
-                        Management k3s cluster
+                    Management cluster (kubespray)
   ┌──────────────────────────────────────────────────────────────────┐
   │  caas (single Go binary)                                    │
   │   ├── controller-manager (controller-runtime)                      │

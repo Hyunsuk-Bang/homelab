@@ -17,6 +17,10 @@ config/samples/        applyable VLANPool + TenantCluster examples
 ```
 
 ## Run against the homelab mgmt cluster (out-of-cluster)
+> **Phase 1 history, from the k3s cluster.** Today Argo CD deploys the operator and its CRDs
+> (`argocd/apps/caas.yaml`), so don't run these steps against the live management cluster: a
+> second operator and hand-installed CRDs would compete with that release. Use a scratch cluster.
+
 ```sh
 # point at the k3s management cluster (e.g. copied from k3s0:/etc/rancher/k3s/k3s.yaml)
 export KUBECONFIG=~/.kube/homelab
