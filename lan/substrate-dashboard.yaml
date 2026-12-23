@@ -1,0 +1,113 @@
+# The substrate tenant's dashboard (../substrate-dashboard) at
+# https://dashboard.substrate.hbanglab.com, on the LAN Gateway (gateway.yaml). LAN only. No login,
+# like the caas UI, but the dashboard holds only Substrate's global viewer role, so a visitor
+# can't change anything.
+#
+# The dashboard runs in the tenant behind LoadBalancer IP 10.100.2.202 (Service
+# substrate-dashboard/substrate-dashboard-lb there). A small nginx here forwards to it, so the
+# Service below selects pods and Kubernetes writes its EndpointSlice: everything in this file is
+# Argo CD's to sync, unlike the hand-applied EndpointSlices of substrate-routes.yaml. nginx
+# re-resolves nothing (the upstream is an IP) and reads its config only at start: after editing
+# the ConfigMap, bump the config-version annotation on the pod template so the pod restarts.
+# Delete this file with the tenant.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: substrate-dashboard-proxy
+  namespace: lan
+data:
+  default.conf: |
+    upstream dashboard {
+      server 10.100.2.202:8095;
+      keepalive 4;
+    }
+    server {
+      listen 8080;
+      # The pod's own health, for its probes; it doesn't depend on the tenant being up.
+      location = /proxy-healthz {
+        access_log off;
+        default_type text/plain;
+        return 200 "ok\n";
+      }
+      location / {
+        proxy_pass http://dashboard;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_connect_timeout 5s;
+        proxy_read_timeout 30s;
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: substrate-dashboard-proxy
+  namespace: lan
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: substrate-dashboard-proxy}
+  template:
+    metadata:
+      labels: {app: substrate-dashboard-proxy}
+      annotations:
+        config-version: "1"
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: nginx
+          # The unprivileged build listens on 8080 and runs as uid 101.
+          image: nginxinc/nginx-unprivileged:1.30.6-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03
+          ports:
+            - {name: http, containerPort: 8080}
+          readinessProbe:
+            httpGet: {path: /proxy-healthz, port: http}
+          livenessProbe:
+            httpGet: {path: /proxy-healthz, port: http}
+            periodSeconds: 20
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {memory: 64Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: config, mountPath: /etc/nginx/conf.d, readOnly: true}
+            # nginx-unprivileged keeps its pid file and temp paths under /tmp.
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: config
+          configMap: {name: substrate-dashboard-proxy}
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: substrate-dashboard
+  namespace: lan
+spec:
+  selector: {app: substrate-dashboard-proxy}
+  ports:
+    - {name: http, port: 8095, targetPort: http, protocol: TCP}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: substrate-dashboard
+  namespace: lan
+spec:
+  parentRefs:
+    - {group: gateway.networking.k8s.io, kind: Gateway, namespace: lan, name: lan, sectionName: https}
+  hostnames: [dashboard.substrate.hbanglab.com]
+  rules:
+    - backendRefs:
+        - name: substrate-dashboard
+          port: 8095
