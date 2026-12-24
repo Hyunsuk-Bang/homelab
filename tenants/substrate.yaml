@@ -12,6 +12,9 @@ spec:
     replicas: 3
   cni:
     type: cilium
+  # Workers get a NIC on storage VLAN 50 and per-node iSCSI initiator names, so iSCSI to the
+  # NAS (10.50.0.30) skips the gateway and nas-iscsi can allow ...:substrate:* by pattern.
+  storageNetwork: true
   workers:
     # Template IDs are the v1.37.4 images on each Proxmox node.
     - name: lab01
