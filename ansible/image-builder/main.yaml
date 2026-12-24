@@ -63,14 +63,47 @@
         checksum: "sha256:e907d92eeec9df64163a7e454cbc8d7755e8ddc7ed42f99dbc80c40f1a138433"
         mode: '0644'
 
+    # Ubuntu's open-iscsi generates the initiator name on first start, which happens during the
+    # Packer build, so every worker cloned from the image would share one name and an iSCSI NAS
+    # couldn't tell them apart. This role runs after image-builder's sysprep and puts the file back
+    # to GenerateName=yes, so each clone makes its own on first start. (Tenants on the caas
+    # storage network get a name of the form iqn.2026-12.io.hbang.caas:<cluster>:<host> instead.)
+    - name: Create the caas post-sysprep role directory
+      file:
+        path: /tmp/caas-roles/iscsi_initiator/tasks
+        state: directory
+        mode: "0755"
+
+    - name: Write the caas post-sysprep role
+      copy:
+        dest: /tmp/caas-roles/iscsi_initiator/tasks/main.yml
+        content: |
+          - name: Check for open-iscsi
+            ansible.builtin.stat:
+              path: /etc/iscsi
+            register: iscsi_dir
+          - name: Let each clone generate its own iSCSI initiator name
+            ansible.builtin.copy:
+              dest: /etc/iscsi/initiatorname.iscsi
+              content: "GenerateName=yes\n"
+              owner: root
+              group: root
+              mode: "0600"
+            when: iscsi_dir.stat.exists
+
     # image-builder takes the Kubernetes version ONLY from these packer vars (KUBERNETES_VERSION
     # in the environment is ignored, so it silently built its own default). pkgs.k8s.io debs are
     # <version>-1.1 in the v<major.minor> repo.
+    # cpu_type: Packer's default is kvm64, which hides most host CPU features, so images built for
+    # x86-64-v2 or later (glibc says "CPU does not support x86-64-v2") fail in the worker VMs.
+    # The node copies are clones, so they inherit it, and CAPMOX clones them for workers. All
+    # three hosts are the same Core Ultra 5 225H, so v3 (AVX2) is the same model everywhere.
     - name: Write packer override vars
       copy:
         dest: /tmp/proxmox-override.json
         content: |
           {
+            "cpu_type": "x86-64-v3",
             "disk_format": "qcow2",
             "iso_url": "",
             "iso_checksum": "",
@@ -78,7 +111,8 @@
             "kubernetes_semver": "v{{ kubernetes_version }}",
             "kubernetes_series": "v{{ kubernetes_version.split('.')[:2] | join('.') }}",
             "kubernetes_deb_version": "{{ kubernetes_version }}-1.1",
-            "kubernetes_rpm_version": "{{ kubernetes_version }}"
+            "kubernetes_rpm_version": "{{ kubernetes_version }}",
+            "node_custom_roles_post_sysprep": "/tmp/caas-roles/iscsi_initiator"
           }
 
     # Settings go in `environment`, not the script: on failure Ansible prints the command,
