@@ -14,6 +14,9 @@ Licensed under the Apache License, Version 2.0 (the "License").
 package render
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/netip"
 	"regexp"
@@ -64,6 +67,25 @@ const (
 	kubeadmPatchDir     = "/etc/kubeadm/patches"
 	kubeletServingPatch = kubeadmPatchDir + "/kubeletconfiguration+merge.yaml"
 )
+
+// StorageNetwork is the operator's storage VLAN. Workers of tenants with spec.storageNetwork get
+// a second NIC (net1) on it, addressed from IPPool, a GlobalInClusterIPPool shared by all
+// tenants. The VLAN has no router: the pool's gateway is a placeholder CAPMOX requires, and its
+// default route carries a high metric (set on the pool) so net0's route always wins.
+type StorageNetwork struct {
+	VLAN   int
+	IPPool string
+}
+
+// Enabled reports whether the operator has a storage network to offer.
+func (s StorageNetwork) Enabled() bool { return s.VLAN != 0 && s.IPPool != "" }
+
+// IQNPrefix starts the iSCSI initiator name of every worker on a storage network; the name
+// continues with :<cluster>:<hostname>.
+const IQNPrefix = "iqn.2026-12.io.hbang.caas"
+
+// iscsiInitiatorFile is where open-iscsi reads the node's initiator name.
+const iscsiInitiatorFile = "/etc/iscsi/initiatorname.iscsi"
 
 // KonnectivityPort is where the tenant's Konnectivity agents dial the control plane.
 const KonnectivityPort = 8132
@@ -397,33 +419,62 @@ spec:
 
 // Workers renders the shared KubeadmConfigTemplate plus, per pool, a
 // ProxmoxMachineTemplate and a MachineDeployment. All pools share one KubeadmConfigTemplate.
-func Workers(tc *caasv1alpha1.TenantCluster, net caasv1alpha1.TenantClusterNetworkSpec) []*unstructured.Unstructured {
-	out := []*unstructured.Unstructured{kubeadmConfigTemplate(tc)}
+//
+// With a storage network (spec.storageNetwork and an operator StorageNetwork), both templates
+// are named after a hash of their spec. CAPMOX makes a ProxmoxMachineTemplate immutable, so a
+// changed spec needs a new name, and the MachineDeployment pointing at the new name is what
+// rolls the workers. Without one the names stay fixed, so tenants that don't use it render
+// exactly as before.
+func Workers(tc *caasv1alpha1.TenantCluster, net caasv1alpha1.TenantClusterNetworkSpec, storage StorageNetwork) []*unstructured.Unstructured {
+	withStorage := tc.Spec.StorageNetwork && storage.Enabled()
+	kct := kubeadmConfigTemplate(tc, withStorage)
+	if withStorage {
+		kct.SetName(kct.GetName() + "-" + specHash(kct))
+	}
+	out := []*unstructured.Unstructured{kct}
 	for _, p := range tc.Spec.Workers {
-		out = append(out,
-			obj(gvInfra, "ProxmoxMachineTemplate", poolName(tc, p), ClusterNamespace(tc), map[string]any{
-				"template": map[string]any{
-					"spec": map[string]any{
-						"disks": map[string]any{
-							"bootVolume": map[string]any{"disk": "scsi0", "sizeGb": int64(p.DiskGiB)},
-						},
-						"format":    "raw",
-						"full":      true,
-						"memoryMiB": int64(p.MemoryMiB),
-						"network": map[string]any{
-							"default": map[string]any{
-								"bridge": "vmbr0",
-								"model":  "virtio",
-								"vlan":   int64(net.VLAN), // VLAN tag — without it the VM has no L2 path
-							},
-						},
-						"numCores":   int64(p.Cores),
-						"numSockets": int64(1),
-						"sourceNode": p.SourceNode,
-						"templateID": int64(p.TemplateID),
-					},
+		network := map[string]any{
+			"default": map[string]any{
+				"bridge": "vmbr0",
+				"model":  "virtio",
+				"vlan":   int64(net.VLAN), // VLAN tag — without it the VM has no L2 path
+			},
+		}
+		if withStorage {
+			network["additionalDevices"] = []any{map[string]any{
+				"name":   "net1",
+				"bridge": "vmbr0",
+				"model":  "virtio",
+				"vlan":   int64(storage.VLAN),
+				"ipv4PoolRef": map[string]any{
+					"apiGroup": "ipam.cluster.x-k8s.io",
+					"kind":     "GlobalInClusterIPPool",
+					"name":     storage.IPPool,
 				},
-			}),
+			}}
+		}
+		pmt := obj(gvInfra, "ProxmoxMachineTemplate", poolName(tc, p), ClusterNamespace(tc), map[string]any{
+			"template": map[string]any{
+				"spec": map[string]any{
+					"disks": map[string]any{
+						"bootVolume": map[string]any{"disk": "scsi0", "sizeGb": int64(p.DiskGiB)},
+					},
+					"format":     "raw",
+					"full":       true,
+					"memoryMiB":  int64(p.MemoryMiB),
+					"network":    network,
+					"numCores":   int64(p.Cores),
+					"numSockets": int64(1),
+					"sourceNode": p.SourceNode,
+					"templateID": int64(p.TemplateID),
+				},
+			},
+		})
+		if withStorage {
+			pmt.SetName(pmt.GetName() + "-" + specHash(pmt))
+		}
+		out = append(out,
+			pmt,
 			obj(gvCore, "MachineDeployment", poolName(tc, p), ClusterNamespace(tc), map[string]any{
 				"clusterName": tc.Name,
 				"replicas":    int64(p.Replicas),
@@ -439,13 +490,13 @@ func Workers(tc *caasv1alpha1.TenantCluster, net caasv1alpha1.TenantClusterNetwo
 							"configRef": map[string]any{
 								"apiGroup": groupOf(gvBootstrap),
 								"kind":     "KubeadmConfigTemplate",
-								"name":     tc.Name + kubeadmConfigSuffix,
+								"name":     kct.GetName(),
 							},
 						},
 						"infrastructureRef": map[string]any{
 							"apiGroup": groupOf(gvInfra),
 							"kind":     "ProxmoxMachineTemplate",
-							"name":     poolName(tc, p),
+							"name":     pmt.GetName(),
 						},
 					},
 				},
@@ -454,7 +505,7 @@ func Workers(tc *caasv1alpha1.TenantCluster, net caasv1alpha1.TenantClusterNetwo
 	return out
 }
 
-func kubeadmConfigTemplate(tc *caasv1alpha1.TenantCluster) *unstructured.Unstructured {
+func kubeadmConfigTemplate(tc *caasv1alpha1.TenantCluster, withStorage bool) *unstructured.Unstructured {
 	keys := toAnySlice(tc.Spec.SSHAuthorizedKeys)
 	// v1beta2 rejects an empty users list (minItems 1), so leave it out when there are no keys.
 	var users []any
@@ -478,12 +529,25 @@ func kubeadmConfigTemplate(tc *caasv1alpha1.TenantCluster) *unstructured.Unstruc
 	// self-signing one; kubelet-csr-approver approves it (MetricsAddons). Only takes effect on
 	// nodes created after this is set.
 	join["patches"] = map[string]any{"directory": kubeadmPatchDir}
-	spec["files"] = []any{map[string]any{
+	files := []any{map[string]any{
 		"path":        kubeletServingPatch,
 		"owner":       "root:root",
 		"permissions": "0644",
 		"content":     "serverTLSBootstrap: true\n",
 	}}
+	if withStorage {
+		// The worker image carries one initiator name for every VM cloned from it, and a NAS
+		// can't tell such nodes apart. Name each node after its cluster and hostname instead
+		// (cloud-init fills in the hostname); restart iscsid in case it already read the old one.
+		files = append(files, map[string]any{
+			"path":        iscsiInitiatorFile,
+			"owner":       "root:root",
+			"permissions": "0644",
+			"content":     "InitiatorName=" + IQNPrefix + ":" + tc.Name + ":{{ ds.meta_data.local_hostname }}\n",
+		})
+		spec["preKubeadmCommands"] = []any{"systemctl try-restart iscsid.service"}
+	}
+	spec["files"] = files
 	return obj(gvBootstrap, "KubeadmConfigTemplate", tc.Name+kubeadmConfigSuffix, ClusterNamespace(tc), map[string]any{
 		"template": map[string]any{"spec": spec},
 	})
@@ -501,6 +565,17 @@ func toAnySlice(in []string) []any {
 		out[i] = s
 	}
 	return out
+}
+
+// specHash is a short hash of o's spec, for naming templates after their content.
+// encoding/json sorts map keys, so equal specs hash equally.
+func specHash(o *unstructured.Unstructured) string {
+	b, err := json.Marshal(o.Object["spec"])
+	if err != nil {
+		panic(fmt.Sprintf("marshal %s spec: %v", o.GetKind(), err)) // only plain maps, slices and scalars
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])[:8]
 }
 
 // groupOf returns the API group of a group/version string.

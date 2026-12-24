@@ -129,6 +129,10 @@ func main() {
 		"Management-side pool Kamaji control-plane VIPs come from (tenants may reach it on tcp/6443)")
 	// From the environment only (no flag), so a chart that sets it can't crash an older image.
 	dnsDomain := os.Getenv("DNS_DOMAIN")
+	// Also environment only: the storage VLAN and the GlobalInClusterIPPool its addresses come
+	// from, offered to tenants with spec.storageNetwork. Unset: no storage network.
+	storageNet := render.StorageNetwork{IPPool: os.Getenv("STORAGE_NETWORK_IP_POOL")}
+	storageVLAN := os.Getenv("STORAGE_NETWORK_VLAN")
 	var edgeGateway string
 	flag.StringVar(&edgeGateway, "edge-gateway", valueOrEnv("EDGE_GATEWAY", ""),
 		"namespace/name of the management cluster's internet-facing Gateway; tenants with spec.ingress "+
@@ -221,6 +225,21 @@ func main() {
 		setupLog.Error(err, "invalid --network-* configuration")
 		os.Exit(1)
 	}
+	if storageVLAN != "" {
+		if storageNet.VLAN, err = strconv.Atoi(storageVLAN); err != nil || storageNet.VLAN < 2 || storageNet.VLAN > 4094 {
+			err = fmt.Errorf("STORAGE_NETWORK_VLAN %q: want a VLAN ID from 2 to 4094", storageVLAN)
+		}
+	}
+	if err == nil && (storageVLAN == "") != (storageNet.IPPool == "") {
+		err = fmt.Errorf("set both STORAGE_NETWORK_VLAN and STORAGE_NETWORK_IP_POOL, or neither")
+	}
+	if err != nil {
+		setupLog.Error(err, "invalid storage network configuration")
+		os.Exit(1)
+	}
+	if storageNet.Enabled() {
+		setupLog.Info("storage network", "vlan", storageNet.VLAN, "ipPool", storageNet.IPPool)
+	}
 	setupLog.Info("network allocation", "vlans", netVLANRange, "supernet", netSupernet,
 		"subnetPrefix", netSubnetPrefix, "hosts", netHostRange, "loadBalancer", netLBRange, "pods", netPods, "services", netServices)
 
@@ -247,9 +266,10 @@ func main() {
 			TokenID: proxmoxTokenID,
 			Secret:  proxmoxSecret,
 		},
-		Network:   netCfg,
-		DNSDomain: dnsDomain,
-		APIReader: mgr.GetAPIReader(),
+		Network:        netCfg,
+		DNSDomain:      dnsDomain,
+		StorageNetwork: storageNet,
+		APIReader:      mgr.GetAPIReader(),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "TenantCluster")
 		os.Exit(1)

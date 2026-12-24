@@ -7,6 +7,8 @@ Licensed under the Apache License, Version 2.0 (the "License").
 package render
 
 import (
+	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -23,7 +25,7 @@ func TestWorkersWiring(t *testing.T) {
 		{Name: "lab02"},
 	}
 
-	objs := Workers(tc, caasv1alpha1.TenantClusterNetworkSpec{})
+	objs := Workers(tc, caasv1alpha1.TenantClusterNetworkSpec{}, StorageNetwork{})
 
 	var kct int
 	for _, o := range objs {
@@ -84,7 +86,7 @@ func TestCAPIKindsAreV1beta2(t *testing.T) {
 	tc.Name = "demo"
 	tc.Spec.Workers = []caasv1alpha1.WorkerPool{{Name: "lab01"}}
 	net := caasv1alpha1.TenantClusterNetworkSpec{}
-	objs := append([]*unstructured.Unstructured{Cluster(tc, net)}, Workers(tc, net)...)
+	objs := append([]*unstructured.Unstructured{Cluster(tc, net)}, Workers(tc, net, StorageNetwork{})...)
 	objs = append(objs, Base(tc)...)
 	want := map[string]string{
 		"Cluster":               "cluster.x-k8s.io/v1beta2",
@@ -190,7 +192,7 @@ func TestNetworkFieldsFromTenantClusterNetwork(t *testing.T) {
 		t.Errorf("dnsServers = %v", dns)
 	}
 
-	for _, o := range Workers(tc, net) {
+	for _, o := range Workers(tc, net, StorageNetwork{}) {
 		if o.GetKind() != "ProxmoxMachineTemplate" {
 			continue
 		}
@@ -305,7 +307,7 @@ func TestMetricsAddons(t *testing.T) {
 	tc := &caasv1alpha1.TenantCluster{}
 	tc.Name = "konn"
 	net := caasv1alpha1.TenantClusterNetworkSpec{NodeSubnet: "10.100.2.0/24"}
-	if _, found, _ := unstructured.NestedSlice(kubeadmConfigTemplate(tc).Object, "spec", "template", "spec", "files"); !found {
+	if _, found, _ := unstructured.NestedSlice(kubeadmConfigTemplate(tc, false).Object, "spec", "template", "spec", "files"); !found {
 		t.Fatal("kubelet serving patch not rendered")
 	}
 
@@ -323,7 +325,7 @@ func TestMetricsAddons(t *testing.T) {
 		t.Errorf("metrics-server selector = %v", sel)
 	}
 
-	kct := kubeadmConfigTemplate(tc)
+	kct := kubeadmConfigTemplate(tc, false)
 	dir, _, _ := unstructured.NestedString(kct.Object, "spec", "template", "spec", "joinConfiguration", "patches", "directory")
 	files, _, _ := unstructured.NestedSlice(kct.Object, "spec", "template", "spec", "files")
 	if dir != "/etc/kubeadm/patches" || len(files) != 1 {
@@ -348,11 +350,11 @@ func TestMetricsAddons(t *testing.T) {
 func TestKubeadmConfigTemplateUsers(t *testing.T) {
 	tc := &caasv1alpha1.TenantCluster{}
 	tc.Name = "demo"
-	if _, ok, _ := unstructured.NestedFieldNoCopy(kubeadmConfigTemplate(tc).Object, "spec", "template", "spec", "users"); ok {
+	if _, ok, _ := unstructured.NestedFieldNoCopy(kubeadmConfigTemplate(tc, false).Object, "spec", "template", "spec", "users"); ok {
 		t.Error("users set without SSH keys; v1beta2 rejects an empty list")
 	}
 	tc.Spec.SSHAuthorizedKeys = []string{"ssh-ed25519 AAAA test"}
-	users, _, _ := unstructured.NestedSlice(kubeadmConfigTemplate(tc).Object, "spec", "template", "spec", "users")
+	users, _, _ := unstructured.NestedSlice(kubeadmConfigTemplate(tc, false).Object, "spec", "template", "spec", "users")
 	if len(users) != 1 || users[0].(map[string]any)["name"] != "root" {
 		t.Errorf("users = %v; want one root user with the keys", users)
 	}
@@ -391,5 +393,117 @@ func TestControlPlaneDNSName(t *testing.T) {
 	}
 	if typ, _, _ := unstructured.NestedString(cp, "spec", "network", "serviceType"); typ != "LoadBalancer" {
 		t.Errorf("serviceType = %q, want LoadBalancer", typ)
+	}
+}
+
+func storageTenant(storage bool) *caasv1alpha1.TenantCluster {
+	tc := &caasv1alpha1.TenantCluster{}
+	tc.Name = "demo"
+	tc.Spec.StorageNetwork = storage
+	tc.Spec.Workers = []caasv1alpha1.WorkerPool{{Name: "lab01", SourceNode: "lab01", TemplateID: 100, Cores: 4}}
+	return tc
+}
+
+var testStorage = StorageNetwork{VLAN: 50, IPPool: "caas-storage"}
+
+// Tenants without spec.storageNetwork must render exactly as before the storage network existed,
+// whether or not the operator offers one: any change would replace their workers.
+func TestWorkersUnchangedWithoutStorageNetwork(t *testing.T) {
+	net := caasv1alpha1.TenantClusterNetworkSpec{VLAN: 30}
+	want := Workers(storageTenant(false), net, StorageNetwork{})
+	for name, tc := range map[string]*caasv1alpha1.TenantCluster{
+		"tenant without storageNetwork": storageTenant(false),
+		"operator without one":          storageTenant(true),
+	} {
+		storage := testStorage
+		if name == "operator without one" {
+			storage = StorageNetwork{}
+		}
+		got := Workers(tc, net, storage)
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: workers differ from the plain render", name)
+		}
+	}
+	for _, o := range want {
+		if strings.Contains(o.GetName(), "-worker-lab01-") || strings.HasPrefix(o.GetName(), "demo-worker-") && o.GetKind() == "KubeadmConfigTemplate" {
+			t.Errorf("%s %s has a hash suffix without a storage network", o.GetKind(), o.GetName())
+		}
+	}
+}
+
+func TestWorkersStorageNetwork(t *testing.T) {
+	objs := Workers(storageTenant(true), caasv1alpha1.TenantClusterNetworkSpec{VLAN: 30}, testStorage)
+	byKind := map[string]*unstructured.Unstructured{}
+	for _, o := range objs {
+		byKind[o.GetKind()] = o
+	}
+	kct, pmt, md := byKind["KubeadmConfigTemplate"], byKind["ProxmoxMachineTemplate"], byKind["MachineDeployment"]
+
+	if !regexp.MustCompile(`^demo-worker-[0-9a-f]{8}$`).MatchString(kct.GetName()) {
+		t.Errorf("KubeadmConfigTemplate name = %q, want demo-worker-<hash>", kct.GetName())
+	}
+	if !regexp.MustCompile(`^demo-worker-lab01-[0-9a-f]{8}$`).MatchString(pmt.GetName()) {
+		t.Errorf("ProxmoxMachineTemplate name = %q, want demo-worker-lab01-<hash>", pmt.GetName())
+	}
+	if md.GetName() != "demo-worker-lab01" {
+		t.Errorf("MachineDeployment name = %q; it must keep its name so the rollout replaces its machines", md.GetName())
+	}
+	cfg, _, _ := unstructured.NestedString(md.Object, "spec", "template", "spec", "bootstrap", "configRef", "name")
+	infra, _, _ := unstructured.NestedString(md.Object, "spec", "template", "spec", "infrastructureRef", "name")
+	if cfg != kct.GetName() || infra != pmt.GetName() {
+		t.Errorf("MachineDeployment refs = %q, %q; want %q, %q", cfg, infra, kct.GetName(), pmt.GetName())
+	}
+
+	devs, _, _ := unstructured.NestedSlice(pmt.Object, "spec", "template", "spec", "network", "additionalDevices")
+	if len(devs) != 1 {
+		t.Fatalf("additionalDevices = %v, want one storage NIC", devs)
+	}
+	dev := devs[0].(map[string]any)
+	pool := dev["ipv4PoolRef"].(map[string]any)
+	if dev["name"] != "net1" || dev["vlan"] != int64(50) || pool["kind"] != "GlobalInClusterIPPool" || pool["name"] != "caas-storage" {
+		t.Errorf("storage NIC = %v", dev)
+	}
+	if vlan, _, _ := unstructured.NestedInt64(pmt.Object, "spec", "template", "spec", "network", "default", "vlan"); vlan != 30 {
+		t.Errorf("net0 VLAN = %d, want the cluster's 30", vlan)
+	}
+
+	files, _, _ := unstructured.NestedSlice(kct.Object, "spec", "template", "spec", "files")
+	var initiator string
+	for _, f := range files {
+		if f.(map[string]any)["path"] == "/etc/iscsi/initiatorname.iscsi" {
+			initiator = f.(map[string]any)["content"].(string)
+		}
+	}
+	if initiator != "InitiatorName=iqn.2026-12.io.hbang.caas:demo:{{ ds.meta_data.local_hostname }}\n" {
+		t.Errorf("initiator file = %q", initiator)
+	}
+	if cmds, _, _ := unstructured.NestedStringSlice(kct.Object, "spec", "template", "spec", "preKubeadmCommands"); len(cmds) != 1 || !strings.Contains(cmds[0], "iscsid") {
+		t.Errorf("preKubeadmCommands = %v, want iscsid restarted", cmds)
+	}
+}
+
+// The hash must follow the spec: same spec, same name (or every reconcile would roll the
+// workers); changed spec, new name (or CAPMOX rejects the update as immutable).
+func TestWorkersStorageNetworkHashFollowsSpec(t *testing.T) {
+	net := caasv1alpha1.TenantClusterNetworkSpec{VLAN: 30}
+	name := func(tc *caasv1alpha1.TenantCluster, kind string) string {
+		for _, o := range Workers(tc, net, testStorage) {
+			if o.GetKind() == kind {
+				return o.GetName()
+			}
+		}
+		return ""
+	}
+	a, b := storageTenant(true), storageTenant(true)
+	if name(a, "ProxmoxMachineTemplate") != name(b, "ProxmoxMachineTemplate") || name(a, "KubeadmConfigTemplate") != name(b, "KubeadmConfigTemplate") {
+		t.Error("equal specs got different template names")
+	}
+	b.Spec.Workers[0].Cores = 8
+	if name(a, "ProxmoxMachineTemplate") == name(b, "ProxmoxMachineTemplate") {
+		t.Error("changing cores kept the ProxmoxMachineTemplate name")
+	}
+	b.Spec.SSHAuthorizedKeys = []string{"ssh-ed25519 AAAA test"}
+	if name(a, "KubeadmConfigTemplate") == name(b, "KubeadmConfigTemplate") {
+		t.Error("changing SSH keys kept the KubeadmConfigTemplate name")
 	}
 }

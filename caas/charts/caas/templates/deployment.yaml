@@ -68,6 +68,12 @@ spec:
         - name: DNS_DOMAIN
           value: {{ . | quote }}
         {{- end }}
+        {{- if .Values.storageNetwork.vlan }}
+        - name: STORAGE_NETWORK_VLAN
+          value: {{ .Values.storageNetwork.vlan | quote }}
+        - name: STORAGE_NETWORK_IP_POOL
+          value: {{ include "caas.fullname" . }}-storage
+        {{- end }}
         - name: PROXMOX_URL
           valueFrom: {secretKeyRef: {name: {{ $proxmoxSecret }}, key: url}}
         - name: PROXMOX_TOKEN_ID

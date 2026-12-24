@@ -21,6 +21,14 @@ With `DNS_DOMAIN` (env only, chart `dns.domain`), each API server also gets the 
 `external-dns.kubernetes.io/hostname` annotation on its LoadBalancer Service, both through the
 KamajiControlPlane's `spec.network`. `controlPlaneEndpoint` stays the IP.
 
+With `STORAGE_NETWORK_VLAN` + `STORAGE_NETWORK_IP_POOL` (env only, chart `storageNetwork`), tenants
+that set `spec.storageNetwork` get a second worker NIC (`net1`) on that unrouted VLAN, addressed
+from a GlobalInClusterIPPool the chart creates, plus a per-node iSCSI initiator name
+`iqn.2026-12.io.hbang.caas:<cluster>:<hostname>` (the worker image ships one name for every
+clone). Their worker templates are named after a hash of their spec, so changing a pool rolls its
+workers instead of failing on CAPMOX's immutable ProxmoxMachineTemplate. Other tenants keep the
+fixed names and render exactly as before.
+
 ## Layout
 - `api/v1alpha1/` — CRDs (`TenantCluster`, `TenantClusterNetwork`)
 - `internal/controller/` — the reconcilers (TenantCluster orchestrates; TenantClusterNetwork owns UniFi;

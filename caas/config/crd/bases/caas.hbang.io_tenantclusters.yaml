@@ -131,6 +131,14 @@ spec:
                 items:
                   type: string
                 type: array
+              storageNetwork:
+                description: |-
+                  StorageNetwork gives every worker a second NIC on the operator's storage VLAN, so iSCSI
+                  or NFS to a NAS on that VLAN goes through the switch instead of the gateway, and an iSCSI
+                  initiator name of its own, iqn.2026-12.io.hbang.caas:<cluster>:<hostname>, so a NAS can
+                  allow the cluster's nodes by pattern (…:<cluster>:*). Turning it on or off replaces the
+                  workers. Has no effect when the operator has no storage network configured.
+                type: boolean
               workers:
                 items:
                   description: |-

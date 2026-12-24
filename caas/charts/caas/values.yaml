@@ -66,6 +66,18 @@ network:
 dns:
   domain: ""
 
+# Storage network: tenants with spec.storageNetwork get a second worker NIC on this VLAN, with an
+# address from `addresses`, so iSCSI/NFS to a NAS on the VLAN stays on the switch. The VLAN must
+# exist on the switch ports (caas doesn't create it) and should have no router. CAPMOX requires a
+# gateway on every address: give one in the subnet that nothing answers on; routeMetric keeps
+# its default route below net0's. vlan 0 disables.
+storageNetwork:
+  vlan: 0
+  addresses: []        # e.g. ["10.50.0.100-10.50.0.250"]
+  prefix: 24
+  gateway: ""          # e.g. 10.50.0.1
+  routeMetric: 4000
+
 # Edge: tenants with spec.ingress publish HTTPRoutes (granted hostnames only) on this
 # management-cluster Gateway ("namespace/name"). Empty disables the edge controller. The Gateway
 # must accept routes from namespaces labelled caas.hbang.io/edge=true.

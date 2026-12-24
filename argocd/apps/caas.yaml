@@ -26,9 +26,17 @@ spec:
         dns:
           domain: hbanglab.com
         # VLANs auto-allocated to tenant networks (created in UniFi by caas). Already taken in
-        # UniFi: 10, 16, 17, 18, 20, 99. Each tenant also gets a /24 of 10.100.0.0/16.
+        # UniFi: 10, 16, 17, 18, 20, 50, 99. Each tenant also gets a /24 of 10.100.0.0/16.
         network:
           vlanRange: "30-49"
+        # Storage VLAN 50 (UniFi "Storage", third-party gateway: not routed). The NAS is
+        # 10.50.0.30; tenants with spec.storageNetwork get worker addresses from this range.
+        # Nothing answers on 10.50.0.1: it's only the gateway CAPMOX insists on.
+        storageNetwork:
+          vlan: 50
+          addresses: ["10.50.0.100-10.50.0.250"]
+          prefix: 24
+          gateway: 10.50.0.1
         proxmox:
           existingSecret: proxmox-credentials
         unifi:

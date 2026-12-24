@@ -52,6 +52,8 @@ type TenantClusterReconciler struct {
 	// DNSDomain, when set, gives each cluster's API server the name api-<name>.<DNSDomain>
 	// (certificate SAN + ExternalDNS record). Empty: IP only.
 	DNSDomain string
+	// StorageNetwork is offered to tenants with spec.storageNetwork. Zero: none.
+	StorageNetwork render.StorageNetwork
 	// APIReader (uncached) so allocation never misses a just-created network.
 	APIReader client.Reader
 }
@@ -252,7 +254,7 @@ func (r *TenantClusterReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	}
 
 	infra := []*unstructured.Unstructured{render.InfraCluster(tc, net, host, port)}
-	infra = append(infra, render.Workers(tc, net)...)
+	infra = append(infra, render.Workers(tc, net, r.StorageNetwork)...)
 	for _, o := range infra {
 		if err := r.apply(ctx, tc, o); err != nil {
 			return ctrl.Result{}, fmt.Errorf("apply %s/%s: %w", o.GetKind(), o.GetName(), err)

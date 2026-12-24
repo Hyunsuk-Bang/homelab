@@ -1,0 +1,21 @@
+{{- with .Values.storageNetwork }}
+{{- if .vlan }}
+# Addresses for the storage NIC (net1) of workers in tenants with spec.storageNetwork, shared by
+# all tenants. The VLAN has no router: CAPMOX requires a gateway on every address, so the
+# gateway is a placeholder nothing answers on, and the metric keeps its default route below
+# net0's, which always wins.
+apiVersion: ipam.cluster.x-k8s.io/v1alpha2
+kind: GlobalInClusterIPPool
+metadata:
+  name: {{ include "caas.fullname" $ }}-storage
+  labels:
+    {{- include "caas.labels" $ | nindent 4 }}
+  annotations:
+    ipam.capmox.cluster.x-k8s.io/gateway-metric: {{ .routeMetric | quote }}
+spec:
+  addresses:
+    {{- toYaml .addresses | nindent 4 }}
+  prefix: {{ .prefix }}
+  gateway: {{ .gateway | quote }}
+{{- end }}
+{{- end }}
