@@ -3,7 +3,8 @@ hbang-px1 ansible_host=192.168.10.10 proxmox_node=lab01
 hbang-px2 ansible_host=192.168.10.11 proxmox_node=lab02
 hbang-px3 ansible_host=192.168.10.12 proxmox_node=lab03
 
-# Packer builds once, here, onto the shared NFS storage (192.168.10.16).
+# Packer builds once, here, onto the shared NFS storage templates-nas (the TrueNAS box,
+# 192.168.10.30:/mnt/tank/proxmox).
 [builder]
 hbang-px1
 
@@ -13,6 +14,6 @@ ansible_ssh_private_key_file=/Users/hyunsuk/.ssh/ansible
 proxmox_url=https://192.168.10.10:8006/api2/json
 proxmox_username=root@pam!image-builder
 kubernetes_version=1.35.3
-golden_storage=templates-nfs
+golden_storage=templates-nas
 # Each node gets its own copy here; tenant VMs are cloned from it.
 local_storage=local-lvm

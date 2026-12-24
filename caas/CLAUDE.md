@@ -53,8 +53,8 @@ change and push to `master`. CI runs the tests, builds `banghsk99/caas:<VERSION>
 Argo CD rolls it out, CRDs included. An existing tag is never rebuilt, so a push without a
 `VERSION` bump only runs the tests.
 
-Worker images: `ansible/image-builder` builds once onto the `templates-nfs` storage (NFS on
-192.168.10.16) and publishes a tagged local copy to every Proxmox node; the operator discovers
+Worker images: `ansible/image-builder` builds once onto the `templates-nas` storage (NFS on
+the TrueNAS box, 192.168.10.30) and publishes a tagged local copy to every Proxmox node; the operator discovers
 them by tag. A daily CronJob (`image-builder` namespace, `ansible/image-builder/watch.py`) keeps
 the newest patch of the newest 2 Kubernetes minors built — see `ansible/image-builder/README.md`.
 

@@ -7,7 +7,7 @@ Read-only discovery of worker image templates on the Proxmox cluster (`templates
 qemu templates tagged **`caas-k8s-v<version>`** on **online** nodes, highest VMID winning.
 Cached 30s. `Versions` (newest first) and `ForVersion` are pure helpers.
 
-Images are built once by `ansible/image-builder` onto the shared `templates-nfs` storage
+Images are built once by `ansible/image-builder` onto the shared `templates-nas` storage
 (golden template, tagged `caas-golden-k8s-v<version>` — deliberately *not* matched here) and
 then copied to each node's `local-lvm` as a tagged template. Running VMs never touch NFS.
 Why per-node copies: Proxmox can't clone a template onto another node's local storage

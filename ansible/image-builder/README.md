@@ -1,6 +1,6 @@
 # image-builder
 
-Builds the caas worker image (Ubuntu 24.04 + Kubernetes) once onto the `templates-nfs` storage
+Builds the caas worker image (Ubuntu 24.04 + Kubernetes) once onto the `templates-nas` storage
 (the golden template), then publishes a host-local copy to every Proxmox node, tagged
 `caas-k8s-v<version>`. The caas operator discovers templates by that tag.
 
