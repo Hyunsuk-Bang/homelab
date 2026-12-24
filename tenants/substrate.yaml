@@ -21,20 +21,20 @@ spec:
       sourceNode: lab01
       templateID: 127
       replicas: 1
-      cores: 6
-      memoryMiB: 16384
+      cores: 12
+      memoryMiB: 32768
       diskGiB: 100
     - name: lab02
       sourceNode: lab02
       templateID: 128
       replicas: 1
-      cores: 6
-      memoryMiB: 16384
+      cores: 12
+      memoryMiB: 32768
       diskGiB: 100
     - name: lab03
       sourceNode: lab03
       templateID: 130
       replicas: 1
-      cores: 6
-      memoryMiB: 16384
+      cores: 12
+      memoryMiB: 32768
       diskGiB: 100
